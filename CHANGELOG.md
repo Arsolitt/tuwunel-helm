@@ -14,6 +14,49 @@ of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.2.4] - 2026-12-01
+
+### Changed
+
+- **The default image is tuwunel v2.1.0** (was v1.9.4), and `appVersion` follows it. The jump
+  crosses upstream 2.0 as well as 2.1, so read
+  [Upgrading the image to tuwunel 2.1.0](./docs/upgrade.md#upgrading-the-image-to-tuwunel-210)
+  before moving a release. The parts that break a running deployment are the SSO callback, which
+  moved to `/_tuwunel/sso/callback/<client_id>` (register it with the IdP before upgrading, or pin
+  the old `callback_url`, which still works through 2.x with a startup warning); access tokens in
+  the query string, which are refused (MSC4127 - clients, bridges and scripts have to send
+  `Authorization`); and room policy servers, which are on by default and fail closed (MSC4284 -
+  opt out with `config.global.rooms.policy_server.enable: false`, or soften it with
+  `fail_open: true`). `/_matrix/client/v1/auth_issuer` is gone in favour of
+  `/_matrix/client/v1/auth_metadata`, and `media.upload_min_free_space` defaults to 1 GiB. The
+  database schema is version 17 in both 1.9.4 and 2.1.0, so the jump runs no schema migration; the
+  first start still rebuilds the thread activity index once, inside the startup-probe budget.
+  `ci/overrides-values.yaml` keeps its pin one release behind the default (`v1.9.4`), so the
+  runtime gate starts both upstream releases.
+
+- **The apex route serves `/_tuwunel` next to `/.well-known/matrix` and `/_matrix`** when
+  delegation is on and `serverNameWellKnownOnly` is false. The path carries the SSO callback
+  (`/_tuwunel/sso/callback/<client_id>`), the built-in OIDC surface, the LiveKit webhook and
+  `/_tuwunel/server_version`, so an apex that answered only the Matrix prefixes broke an SSO login
+  that starts from `server_name`, even with `/_matrix` routed there. `serverNameWellKnownOnly: true`
+  still narrows the apex to `/.well-known/matrix` alone.
+
+### Added
+
+- **Native LiveKit token minting (`rtc.native.enabled`)** replaces `lk-jwt-service` with tuwunel's
+  MSC4195 token endpoint. The chart then skips the `<fullname>-jwt` Deployment and Service, injects
+  `[global.livekit]` and a compatibility `[[global.well_known.rtc_transports]]` entry
+  (`type = "livekit"`, the same `wss://<rtc.domain>` URL) for Element Call 0.28.1/0.28.2 and
+  Element X 26.11, and points the LiveKit webhook at
+  `http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook`; the RTC Ingress and
+  HTTPRoute keep only the `/` rule to LiveKit. Element Call 0.29+ uses the native endpoint
+  directly, while Element Call up to 0.28.0, Element X before 26.11 and experimental Element X iOS
+  calls cannot use it at all. The chart's `lk-jwt-service` pin (0.7.0) does not run beside native
+  minting - that needs lk-jwt-service 0.10.0 or newer, and even then older clients get no media
+  from native callers. Credentials come from `rtc.native.envFromSecret`, falling back to
+  `rtc.livekit.envFromSecret`, and must define `LIVEKIT_KEY` and `LIVEKIT_SECRET`. Default
+  `false`, so an existing values file renders exactly as before.
+
 ## [2.2.3] - 2026-11-10
 
 ### Changed

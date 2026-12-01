@@ -138,12 +138,14 @@ Every value the chart fills in is additive-only. Each injection is guarded by `h
 | `ingress.tlsSecretName` | `<fullname>-tls` | `tuwunnel/ingress.yaml` |
 | RTC ingress class / TLS secret | `ingress.class` / `<fullname>-rtc-tls` | `rtc/ingress.yaml` |
 | RTC route `parentRefs` | `gateway.parentRefs` | `rtc/httproute.yaml`, `rtc/tcproute.yaml`, `rtc/udproute.yaml` |
-| `config.global.well_known.livekit_url` | `https://<rtc.domain>`, only when `rtc.enabled` and `rtc.domain` are set and neither `livekit_url` nor `rtc_transports` exists | `tuwunnel/configmap.yaml` |
+| `config.global.well_known.livekit_url` | `https://<rtc.domain>`, only when `rtc.enabled` and `rtc.domain` are set, native minting is off, and neither `livekit_url` nor `rtc_transports` exists | `tuwunnel/configmap.yaml` |
+| `config.global.livekit` | `url = "wss://<rtc.domain>"`, `api_key = "${LIVEKIT_KEY}"`, `api_secret = "${LIVEKIT_SECRET}"`, only when `rtc.native.enabled` is true and `global.livekit` is absent | `tuwunnel/configmap.yaml` |
+| `config.global.well_known.rtc_transports` | one `[[global.well_known.rtc_transports]]` entry with `type = "livekit"` and `url = "wss://<rtc.domain>"`, only when `rtc.native.enabled` is true and `rtc_transports` is absent | `tuwunnel/configmap.yaml` |
 | `config.global.database_backup_path` | `backup.path` (`/backups`), only when `backup.enabled` | `tuwunnel/configmap.yaml` |
 | `config.global.database_backups_to_keep` | `backup.keep` as an integer (`7`), only when `backup.enabled` | `tuwunnel/configmap.yaml` |
 | `config.global.admin_signal_execute` | A one-element list `["server backup-database"]` from `backup.command`, only when `backup.enabled` and `backup.scheduled` | `tuwunnel/configmap.yaml` |
-| `rtc.jwt.env` entries | `LIVEKIT_URL=wss://<rtc.domain>`, `LIVEKIT_FULL_ACCESS_HOMESERVERS=<server_name>`, `LIVEKIT_JWT_BIND=:8080` | `rtc/jwt-deployment.yaml` |
-| `rtc.livekit.config` keys | `keys: {"${LIVEKIT_KEY}": "${LIVEKIT_SECRET}"}`, `room.auto_create: false`, `webhook.api_key: ${LIVEKIT_KEY}`, `webhook.urls: [http://<fullname>-jwt:8080/sfu_webhook]` | `rtc/livekit-configmap.yaml` |
+| `rtc.jwt.env` entries | `LIVEKIT_URL=wss://<rtc.domain>`, `LIVEKIT_FULL_ACCESS_HOMESERVERS=<server_name>`, `LIVEKIT_JWT_BIND=:8080`; only without `rtc.native.enabled`, whose credentials come from `rtc.native.envFromSecret` (default `rtc.livekit.envFromSecret`) on the homeserver init container | `rtc/jwt-deployment.yaml` |
+| `rtc.livekit.config` keys | `keys: {"${LIVEKIT_KEY}": "${LIVEKIT_SECRET}"}`, `room.auto_create: false`, `webhook.api_key: ${LIVEKIT_KEY}`, `webhook.urls: [http://<fullname>-jwt:8080/sfu_webhook]` (with `rtc.native.enabled`: `[http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook]`) | `rtc/livekit-configmap.yaml` |
 | Probe timings | The `values.yaml` defaults, emitted verbatim — startup `10 / 5 / 180 / 0`, readiness and liveness `10 / 5 / 3 / 0` (period / timeout / failure threshold / initial delay). There is no defaulting in the template: a probe block is omitted entirely when its `enabled` is false | `values.yaml`, `statefulset.yaml` |
 
 Two layouts are derived rather than defaulted, and both matter as soon as you delegate a domain:

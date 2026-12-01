@@ -8,6 +8,7 @@
 - [Before you upgrade](#before-you-upgrade)
 - [Upgrading from 1.x to 2.0.0](#upgrading-from-1x-to-200)
 - [Upgrading from 2.0.1 or older](#upgrading-from-201-or-older)
+- [Upgrading the image to tuwunel 2.1.0](#upgrading-the-image-to-tuwunel-210)
 - [The database migration window](#the-database-migration-window)
 - [Upgrade procedure](#upgrade-procedure)
 - [After the upgrade](#after-the-upgrade)
@@ -23,7 +24,7 @@
 | Field | Value | What it decides |
 | --- | --- | --- |
 | `version` | written by the release job | The chart release. `hack/release.sh` cuts a `v<version>` tag, the release job packages that tag and records its version here afterwards, and the published index entry points at the release; the 2.1.0-2.2.0 releases keep the `release-<version>` tag, and the releases up to 2.0.2 the `tuwunel-<version>` tag the tooling of the time created. |
-| `appVersion` | `v1.9.4` | Metadata only: the tuwunel release the defaults target. The image the pod runs comes from `image.tag` (default `v1.9.4`) — no template reads `appVersion`. |
+| `appVersion` | `v2.1.0` | Metadata only: the tuwunel release the defaults target. The image the pod runs comes from `image.tag` (default `v2.1.0`) — no template reads `appVersion`. |
 | `kubeVersion` | `>=1.31.0-0` | Enforced by Helm before anything is rendered. A cluster below 1.31 cannot take the chart at all. `kubeVersion` was introduced by 2.0.0. |
 
 Separate from all three is the application floor: **the chart requires tuwunel v1.9.0 or newer**.
@@ -210,6 +211,31 @@ $ kubectl -n <namespace> get statefulset <fullname> -o jsonpath='{.spec.selector
 selectors carry `app.kubernetes.io/name`, `app.kubernetes.io/instance` and the component only, and
 they stay the same through every future chart release.
 
+## Upgrading the image to tuwunel 2.1.0
+
+Chart 2.2.4 raises the default image from v1.9.4 to v2.1.0. It is a two-minor jump - 2.0 and 2.1 -
+so the notes for both releases apply at once. The table is what an operator has to act on; upstream's
+release notes remain the authority on the rest.
+
+| Change | What it means for the upgrade |
+| --- | --- |
+| The SSO callback moved to `/_tuwunel/sso/callback/<client_id>` | With `callback_url` unset, the server derives the URL from `config.global.well_known.client` plus that path. Register it with the IdP **before** upgrading. Pinning the old `callback_url` keeps working through 2.x, with a startup warning; a reverse proxy also has to forward `/_tuwunel/`, and the chart's widened apex rule now carries that prefix too. |
+| Access tokens in the query string are refused (MSC4127) | Clients, bridges and scripts must send `Authorization: Bearer …`; a request that carried `?access_token=` no longer authenticates. |
+| Room policy servers are enabled by default and fail closed (MSC4284) | A room whose policy server cannot be reached refuses the action. Opt out with `config.global.rooms.policy_server.enable: false`; `fail_open: true` keeps the checks but lets an unreachable server through. |
+| `/_matrix/client/v1/auth_issuer` is removed | Use `/_matrix/client/v1/auth_metadata`; anything that advertised or read the issuer endpoint has to move. |
+| Config is organized into tables | Flat names still work through 2.x, and the chart keeps its legacy `address`/`port` contract, so a values file does not have to be rewritten for this jump. |
+| The first start on a 1.x database rebuilds the thread activity index once | That runs before the server listens, inside the startup probe's 30-minute budget; raise `probes.startup.failureThreshold` on a large database ([The database migration window](#the-database-migration-window)). |
+| `media.upload_min_free_space` defaults to 1 GiB | Uploads are refused while the data volume has less free space; set the key under `config.global` if that is not the behaviour you want. |
+| RTC discovery endpoints require an access token | `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` answers 401 without `Authorization`. A health check on that path has to authenticate or move to `/_tuwunel/server_version`. |
+| Release artifacts and build features are renamed | Only packaging outside the chart is affected; the chart's image reference and values are unchanged by it. |
+| The database schema is version 17 in both 1.9.4 and 2.1.0 | No schema migration runs for this jump. A rollback is still a restore, not a downgrade ([Rolling back](#rolling-back)). |
+| The apt repository moved | Affects non-container installs only; the chart runs the container image. |
+
+With RTC enabled, native token minting is a new option rather than a migration: `rtc.native.enabled`
+drops `lk-jwt-service` and has tuwunel mint the tokens itself (MSC4195). Leaving it `false` keeps
+the previous render; read [Matrix RTC with LiveKit](./rtc.md#native-token-minting-rtcnativeenabled)
+for the client matrix before turning it on.
+
 ## The database migration window
 
 The first start after a homeserver upgrade runs a **one-time blocking database migration before the
@@ -236,6 +262,10 @@ What interrupting it costs:
 > if a migration legitimately exceeds the 30-minute startup budget, and there is no stated migration
 > time limit or measurement guidance. Treat the budget as the line you must plan around, and keep the
 > backup from [Before you upgrade](#before-you-upgrade) as the way out.
+
+> **Note:** The 1.9.4 → 2.1.0 jump does not change the database schema version - it is 17 in both -
+> so no schema migration runs. The first start still rebuilds the thread activity index once, which
+> is a blocking pass before the server listens, and that is why the same startup budget applies.
 
 > **Note:** The chart's `db_pool_max_workers` advice applies at exactly this moment, because the pool
 > is opened during startup: on a many-core node set `config.global.db_pool_max_workers` to roughly the
@@ -327,7 +357,7 @@ Lines worth recognising in the output:
 | Registration state | `POST https://<server_name>/_matrix/client/v3/register` | `403 M_FORBIDDEN: Registration has been disabled.` is the expected answer while registration is closed; an enabled token flow answers `401` with `m.login.registration_token` and no token supplied |
 | Probe and log noise | `kubectl logs statefulset/my-release-tuwunel` | Unknown-parameter warnings tell you a removed key survived the migration |
 | Exposure | your existing Ingress or Gateway routes | The upgrade re-renders them from your values. Gateway API exposure is opt-in since 2.0.0 (`gateway.enabled` is `false` by default), so an Ingress install is not moved onto a Gateway by upgrading — see [Exposing the homeserver with Gateway API](./gateway-api.md) |
-| RTC, if enabled | `curl https://<server_name>/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` and `kubectl logs -l app.kubernetes.io/component=rtc-jwt` | An empty `rtc_transports` list means `config.global.well_known.livekit_url` is missing from the rendered config, not that LiveKit is down |
+| RTC, if enabled | `curl -H "Authorization: Bearer <access_token>" https://<server_name>/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` (the endpoint answers 401 anonymously), plus `kubectl logs -l app.kubernetes.io/component=rtc-jwt` for a JWT service or the homeserver log with `rtc.native.enabled` | An empty `rtc_transports` list means the transport configuration is missing from the rendered config, not that LiveKit is down |
 | Backups, if enabled | `!admin server list-backups`, or an ad-hoc signal - `kubectl exec my-release-tuwunel-0 -c backup -- pkill -USR2 -x tuwunel` | The evidence is the server's `Created database backup...` line and the repository under the backup path; the sidecar's own log stays empty either way, because crond logs to a syslog the pod does not run - see [Backups and restore](./backups.md#the-scheduled-sidecar) |
 
 ## Rolling back

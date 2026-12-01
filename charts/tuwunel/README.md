@@ -82,6 +82,39 @@ the database stays on its PersistentVolumeClaim — while the two RTC Deployment
 are not affected. The measured detail, including the Flux variant, is in
 [Upgrading from 2.0.1 or older](https://github.com/Arsolitt/tuwunel-helm/blob/main/docs/upgrade.md#upgrading-from-201-or-older).
 
+## Upgrading the image to tuwunel 2.1.0
+
+Chart 2.2.4 moves the default from v1.9.4 to v2.1.0, a jump that crosses upstream 2.0 as well as
+2.1. The full list and the recovery paths are in
+[Upgrading the image to tuwunel 2.1.0](https://github.com/Arsolitt/tuwunel-helm/blob/main/docs/upgrade.md#upgrading-the-image-to-tuwunel-210);
+these are the parts a running deployment notices:
+
+- **The SSO callback path moved** to `/_tuwunel/sso/callback/<client_id>`, derived from
+  `config.global.well_known.client` when a provider sets no `callback_url`. Register the new URL
+  with the IdP before upgrading, or pin the old `callback_url` - it keeps working through 2.x and
+  the server logs a startup warning. A reverse proxy has to forward `/_tuwunel/`.
+- **Access tokens in the query string are refused** (MSC4127). Clients, bridges and scripts have
+  to send `Authorization: Bearer …`; anything that appended `?access_token=` stops working.
+- **Room policy servers are on by default and fail closed** (MSC4284): a room whose policy server
+  cannot be reached refuses the action. Opt out with
+  `config.global.rooms.policy_server.enable: false`, or set `fail_open: true` for the softer
+  behaviour.
+- **`/_matrix/client/v1/auth_issuer` is gone**; the endpoint is `/_matrix/client/v1/auth_metadata`.
+- **Config is organized into tables**, but flat names still work through 2.x, which is why the
+  chart's legacy `address`/`port` contract is unchanged. The first start after 1.x rebuilds the
+  thread activity index once: on a large database raise `probes.startup.failureThreshold`.
+- **`media.upload_min_free_space` defaults to 1 GiB**, so uploads are refused while the data volume
+  is below it.
+- The database schema is version 17 in both 1.9.4 and 2.1.0, so this jump runs no schema migration.
+  The apt repository move affects non-container installs only.
+- **RTC discovery endpoints require an access token** (401 without `Authorization`), so a health
+  check that fetched `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` anonymously has to
+  authenticate or move to `/_tuwunel/server_version`.
+
+With RTC enabled, `rtc.native.enabled` is the new opt-in: it lets tuwunel mint LiveKit tokens
+(MSC4195) and drops the `lk-jwt-service` Deployment and Service. See
+[Matrix RTC (Element Call) Support](#matrix-rtc-element-call-support).
+
 ## Configuration
 
 The following tables list the configurable parameters of the tuwunel chart and their default values.
@@ -94,7 +127,7 @@ The following tables list the configurable parameters of the tuwunel chart and t
 | `includeServerName`                | Whether the host fields derived from `server_name` are rendered (Ingress, TLS, HTTPRoute)   | `true`                             |
 | `serverNameWellKnownOnly`          | Whether the `server_name` host serves only `/.well-known/matrix`                            | `false`                            |
 | `image.repository`                 | Image repository                                                                            | `ghcr.io/matrix-construct/tuwunel` |
-| `image.tag`                        | Image tag; needs v1.9.0 or newer for the chart's env and probe contract                      | `v1.9.4`                           |
+| `image.tag`                        | Image tag; needs v1.9.0 or newer for the chart's env and probe contract                      | `v2.1.0`                           |
 | `image.pullPolicy`                 | Image pull policy                                                                           | `IfNotPresent`                     |
 | `initContainer.image.repository`   | Init container image for envsubst                                                           | `dibi/envsubst`                    |
 | `initContainer.image.tag`          | Init container image tag                                                                    | `1`                                |
@@ -122,16 +155,18 @@ serves. See
 The Gateway API render splits the homeserver across two routes whenever the apex is rendered
 (`includeServerName` true with a delegated domain set): `<fullname>` serves the delegated domain
 and `gateway.hostnames` with its catch-all `/` rule, and `<fullname>-server-name` carries
-`server_name` with only the Matrix paths - never `/` - so the apex root stays free for a route of
-your own. `serverNameWellKnownOnly: true` narrows that host to the discovery documents: the Ingress
-rule for the apex keeps only the `/.well-known/matrix` path, and the `<fullname>-server-name` route
-drops its `/_matrix` match. The default keeps both paths, because clients and scripts that
-address `server_name` directly and skip discovery rely on `/_matrix` being routed there - upstream's
-root-domain delegation guide proxies only `/.well-known/matrix/*` from the apex, which is the layout
-this value opts into. The apex keeps its TLS host either way: its DNS points at the cluster, which
-is why the chart serves it at all. The render refuses the value without a delegated domain - there
-is no apex route to narrow, and narrowing the only host served would leave the client API
-unroutable.
+`server_name` with only `/.well-known/matrix`, `/_matrix` and `/_tuwunel` - never `/` - so the apex
+root stays free for a route of your own. `serverNameWellKnownOnly: true` narrows that host to the
+discovery documents: the Ingress rule for the apex keeps only the `/.well-known/matrix` path, and
+the `<fullname>-server-name` route drops its `/_matrix` and `/_tuwunel` matches. The default keeps
+all three paths: clients and scripts that address `server_name` directly and skip discovery rely on
+`/_matrix` being routed there, and `/_tuwunel` carries the SSO callback
+(`/_tuwunel/sso/callback/<client_id>`), the built-in OIDC surface, the LiveKit webhook and
+`/_tuwunel/server_version`. Upstream's root-domain delegation guide proxies only
+`/.well-known/matrix/*` from the apex, which is the layout this value opts into. The apex keeps its
+TLS host either way: its DNS points at the cluster, which is why the chart serves it at all. The
+render refuses the value without a delegated domain - there is no apex route to narrow, and
+narrowing the only host served would leave the client API unroutable.
 
 `dibi/envsubst:1` is published for `linux/amd64` only. On an arm64 node either point
 `initContainer.image` at a multi-arch (or mirrored) equivalent or pin the pod to an amd64 node;
@@ -186,8 +221,8 @@ The `config` section is converted directly into the tuwunel configuration file. 
 | `config.global.db_pool_max_workers`         | RocksDB thread pool size; upstream default 2048 can exceed the pod task limit                | unset (upstream `2048`)  |
 | `config.global.well_known.client`           | Client delegation URL (for delegated domains)                                               |                          |
 | `config.global.well_known.server`           | Server delegation: a bare `host:port`, never a URL - the render refuses a scheme             |                          |
-| `config.global.well_known.livekit_url`      | MatrixRTC focus URL; set by the chart when `rtc.enabled` is true                            |                          |
-| `config.global.well_known.rtc_transports`   | RTC transports for Element Call; escape hatch for a non-LiveKit focus                       |                          |
+| `config.global.well_known.livekit_url`      | MatrixRTC focus URL; set by the chart when `rtc.enabled` is true and native minting is off  |                          |
+| `config.global.well_known.rtc_transports`   | RTC transports for Element Call; escape hatch for a non-LiveKit focus; native minting injects the LiveKit compatibility entry |  |
 | `config.global.ldap`                        | LDAP configuration                                                                          | `{}`                     |
 
 Everything else under `config` is written to `config.toml` as-is, so any upstream key works as
@@ -225,7 +260,8 @@ config:
 ```
 
 `identity_provider` (OIDC/LDAP providers) and `well_known.rtc_transports` are the two keys this
-chart's own examples use; the rule holds for every upstream key documented with `[[...]]`.
+chart's examples and its native RTC injection use; the rule holds for every upstream key documented
+with `[[...]]`.
 
 #### Bind address
 
@@ -289,9 +325,11 @@ certificate has to cover each name (through cert-manager annotations issuing it,
 Setting `ingress.extraHosts` adds a hostname to both the rules and that list. With
 `includeServerName: false` the `server_name` rule and its host in that list are dropped, while the
 delegated domain and `ingress.extraHosts` stay; a render whose rules would be empty is refused
-instead of applied with nothing to route. With `serverNameWellKnownOnly: true` the `server_name`
-rule keeps only the `/.well-known/matrix` path - `/_matrix` is not routed on the apex - while the
-delegated catch-all rule, `ingress.extraHosts` and the `spec.tls` host list are unchanged.
+instead of applied with nothing to route. With the default `serverNameWellKnownOnly: false` the
+apex rule carries three prefixes - `/.well-known/matrix`, `/_matrix` and `/_tuwunel`. With
+`serverNameWellKnownOnly: true` it keeps only the `/.well-known/matrix` path - neither `/_matrix`
+nor `/_tuwunel` is routed on the apex - while the delegated catch-all rule, `ingress.extraHosts`
+and the `spec.tls` host list are unchanged.
 
 Every host field the chart renders goes through the same normalisation: a trailing `:port` is
 stripped from `server_name`, `ingress.extraHosts`, `gateway.hostnames` and the delegated domain,
@@ -322,14 +360,14 @@ every hostname its listener serves. A single catch-all `PathPrefix /` rule point
 `<fullname>:service.port`.
 
 Whenever the apex is rendered as well, the chart adds an apex route named `<fullname>-server-name`.
-It carries only `server_name` and matches the same two prefixes the Ingress serves on that host -
-`/.well-known/matrix` and `/_matrix` - and never `/`, so the apex root stays free for a route of
-your own; with `serverNameWellKnownOnly: true` only `/.well-known/matrix` remains. The route reuses
-`gateway.parentRefs` and `gateway.annotations`, since a controller opt-in has to reach every route
-the chart renders. Listing the apex in `gateway.hostnames` serves it in full again, because the
-catch-all route then claims it - and a delegated domain equal to `server_name` is not special-cased,
-landing in the same place. Without a delegated domain there is one route, whose catch-all claims `/`
-on the apex, because the apex is the homeserver then.
+It carries only `server_name` and matches the same three prefixes the Ingress serves on that host -
+`/.well-known/matrix`, `/_matrix` and `/_tuwunel` - and never `/`, so the apex root stays free for a
+route of your own; with `serverNameWellKnownOnly: true` only `/.well-known/matrix` remains. The
+route reuses `gateway.parentRefs` and `gateway.annotations`, since a controller opt-in has to reach
+every route the chart renders. Listing the apex in `gateway.hostnames` serves it in full again,
+because the catch-all route then claims it - and a delegated domain equal to `server_name` is not
+special-cased, landing in the same place. Without a delegated domain there is one route, whose
+catch-all claims `/` on the apex, because the apex is the homeserver then.
 
 | Parameter             | Description                                             | Default         |
 | --------------------- | ------------------------------------------------------- | --------------- |
@@ -740,6 +778,10 @@ Read through the [values.yaml](values.yaml) file for all available options.
 
 This chart supports Matrix RTC via LiveKit for Element Call functionality. This enables audio/video calling features in Element Web and other Matrix clients.
 
+By default the chart deploys `lk-jwt-service` to mint LiveKit access tokens. With
+`rtc.native.enabled` tuwunel mints them itself (MSC4195) and the JWT service is not deployed - see
+[Native token minting](#native-token-minting-rtcnativeenabled).
+
 ### Prerequisites
 
 1. **Create Kubernetes secret with LiveKit credentials:**
@@ -759,7 +801,10 @@ kubectl create secret generic livekit-secrets \
 
 3. **Nothing else.** `LIVEKIT_URL`, `LIVEKIT_FULL_ACCESS_HOMESERVERS`, the LiveKit webhook URL,
    the LiveKit `keys` entry and `config.global.well_known.livekit_url` all follow from `rtc.domain`
-   and `server_name`.
+   and `server_name`. With `rtc.native.enabled` the webhook URL, `config.global.livekit` and the
+   compatibility `config.global.well_known.rtc_transports` entry follow from the same two values,
+   and the credentials are read from `rtc.native.envFromSecret`, which defaults to
+   `rtc.livekit.envFromSecret`.
 
 ### Basic Configuration
 
@@ -795,35 +840,83 @@ rtc:
 Every value below is used only when you did not set it yourself, so an existing configuration keeps
 working:
 
-- JWT service (`rtc.jwt.env`): `LIVEKIT_URL` = `wss://<rtc.domain>`,
-  `LIVEKIT_FULL_ACCESS_HOMESERVERS` = `server_name` (mandatory in lk-jwt-service 0.7.0, which used
-  to default it to `*`), `LIVEKIT_JWT_BIND` = `:8080`.
+- JWT service (`rtc.jwt.env`), not rendered with `rtc.native.enabled`: `LIVEKIT_URL` =
+  `wss://<rtc.domain>`, `LIVEKIT_FULL_ACCESS_HOMESERVERS` = `server_name` (mandatory in
+  lk-jwt-service 0.7.0, which used to default it to `*`), `LIVEKIT_JWT_BIND` = `:8080`.
 - LiveKit config (`rtc.livekit.config`): `keys` = `{"${LIVEKIT_KEY}": "${LIVEKIT_SECRET}"}`,
-  `room.auto_create: false` and `webhook.api_key: "${LIVEKIT_KEY}"`,
+  `room.auto_create: false`, `webhook.api_key: "${LIVEKIT_KEY}"`, and - without native minting -
   `webhook.urls: ["http://<fullname>-jwt:8080/sfu_webhook"]`. That is the pairing lk-jwt-service
   expects: rooms are not created by a token request, and LiveKit reports room events back to the
   service over the webhook.
-- Homeserver config: `config.global.well_known.livekit_url = https://<rtc.domain>` when
-  `rtc.enabled` is true and neither `livekit_url` nor `rtc_transports` is set.
+- Homeserver config, without native minting:
+  `config.global.well_known.livekit_url = https://<rtc.domain>` when `rtc.enabled` is true and
+  neither `livekit_url` nor `rtc_transports` is set.
+- Homeserver config, with `rtc.native.enabled`: `[global.livekit]` (`url` = `wss://<rtc.domain>`,
+  `api_key` = `${LIVEKIT_KEY}`, `api_secret` = `${LIVEKIT_SECRET}`) when `global.livekit` is absent,
+  and one `[[global.well_known.rtc_transports]]` entry (`type = "livekit"`, the same `wss://` URL)
+  when `rtc_transports` is absent. `livekit_url` is not injected in this mode.
 
 The chart adds the scheme to `rtc.domain` itself, so the value has to be a bare lowercase hostname.
 With `rtc.enabled: true` the schema refuses a scheme, a port, uppercase and underscores; a scheme
 would otherwise render `https://https://...`.
 
-`livekit_url` is what the client API endpoint
+Without native minting, `livekit_url` is what the client API endpoint
 `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` answers from. With it unset that
 endpoint returns an empty transport list and clients report that no MatrixRTC transport is
 configured ("no transport"), even when a `.well-known/matrix/client` document served by your
 ingress looks correct. Set `config.global.well_known.rtc_transports` (the escape hatch for a
 non-LiveKit focus) or `livekit_url` yourself to override the injected value; only one of the two
-belongs in a config file.
+belongs in a config file. With native minting the same endpoint answers from `[global.livekit]`,
+and overriding `global.livekit` or `rtc_transports` yourself suppresses that injection in the same
+way.
+
+### Native token minting (`rtc.native.enabled`)
+
+tuwunel v2.1.0 can mint LiveKit access tokens itself (MSC4195), so the chart does not need
+`lk-jwt-service`:
+
+```yaml
+rtc:
+  enabled: true
+  domain: "matrix-rtc.yourdomain.com"
+
+  native:
+    enabled: true
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+```
+
+`rtc.native.envFromSecret` is optional: when empty, the chart reads `rtc.livekit.envFromSecret`
+and requires both `LIVEKIT_KEY` and `LIVEKIT_SECRET` there - the render fails otherwise - then sets
+them on the tuwunel init container so `envsubst` resolves the placeholders in `config.toml`. The
+chart skips the `<fullname>-jwt` Deployment and Service, the RTC Ingress and HTTPRoute carry only
+the `/` rule to LiveKit, and the LiveKit webhook moves into the homeserver:
+`http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook`.
+
+Client support decides whether this works for you:
+
+| Client | With `rtc.native.enabled` |
+| --- | --- |
+| Element Call 0.29+ | Uses the native endpoint directly |
+| Element Call 0.28.1 / 0.28.2, Element X 26.11 | Use the compatibility `rtc_transports` entry the chart injects (`type = "livekit"`, the same `wss://` URL) |
+| Element Call ≤ 0.28.0, Element X < 26.11, experimental Element X iOS calls | Cannot use it - they need `lk-jwt-service` |
+
+The chart's `lk-jwt-service` pin is 0.7.0, which cannot run beside native minting (the two
+disagree about room naming): running both needs lk-jwt-service 0.10.0 or newer, and even then
+callers on older clients get no media from native callers. Leaving `rtc.native.enabled: false`
+keeps the previous render.
 
 ### RTC ingress
 
 With `rtc.ingress.enabled: true`, the host `rtc.domain` routes to the JWT service for
 `/get_token`, `/sfu/get`, `/healthz`, `/delegate_delayed_leave` and `/sfu_webhook`, and everything
 else to LiveKit. `/get_token` is the lk-jwt-service 0.7.0 entry point; `/sfu/get` is the older
-one and is kept for clients that still call it. The annotations set on the ingress are the
+one and is kept for clients that still call it. With `rtc.native.enabled` there is no JWT service
+at all, so the whole host routes to LiveKit and the token endpoint and webhook live on the
+homeserver under `/_tuwunel`. The annotations set on the ingress are the
 websocket/read-timeout ones plus `nginx.ingress.kubernetes.io/proxy-buffering: "off"`; your own
 `rtc.ingress.annotations` are applied last and win.
 
@@ -845,7 +938,8 @@ firewall rule:
 - `50100-50200/udp` - RTC UDP media range (`config.rtc.port_range_start`/`port_range_end`)
 
 The chart sets `dnsPolicy: ClusterFirstWithHostNet` in this mode, otherwise a hostNetwork pod keeps
-the node's resolver and cannot resolve the `<fullname>-jwt` Service it posts webhooks to. ICE
+the node's resolver and cannot resolve the Service it posts webhooks to (`<fullname>-jwt` without
+native minting, the homeserver's own `<fullname>` with it). ICE
 candidates come from `config.rtc.use_external_ip: true` (default, asks an external service for the
 address) or from `config.rtc.node_ip` with `use_external_ip: false`; `external_ip_only: true` drops
 the host's private/bridge interfaces from the candidates when clients are offered unreachable
@@ -878,6 +972,8 @@ TURN: pass an external TURN server through to clients with `rtc.livekit.config.r
 | -------------------------------------- | ----------------------------------------------------- | -------------------------- |
 | `rtc.enabled`                          | Enable Matrix RTC support                             | `false`                    |
 | `rtc.domain`                           | Bare lowercase hostname; no scheme or port            | `""`                       |
+| `rtc.native.enabled`                   | Let tuwunel mint LiveKit tokens itself (MSC4195) instead of deploying `lk-jwt-service`; needs `rtc.enabled` | `false` |
+| `rtc.native.envFromSecret`             | Secret env for `[global.livekit]`; defaults to `rtc.livekit.envFromSecret`; needs `LIVEKIT_KEY` and `LIVEKIT_SECRET` | `{}` |
 | `rtc.jwt.image.repository`             | JWT service image                                     | `ghcr.io/element-hq/lk-jwt-service` |
 | `rtc.jwt.image.tag`                    | JWT service image tag                                 | `0.7.0`                    |
 | `rtc.jwt.resources`                    | JWT service resources                                 | 50m-200m/128Mi-256Mi       |
@@ -950,10 +1046,14 @@ helm install matrix tuwunel/tuwunel \
 
 3. **Check that the homeserver advertises a transport:**
    ```bash
-   curl https://yourdomain.com/_matrix/client/unstable/org.matrix.msc4143/rtc/transports
+   curl -H "Authorization: Bearer <access_token>" \
+     https://yourdomain.com/_matrix/client/unstable/org.matrix.msc4143/rtc/transports
    ```
-   An empty `rtc_transports` list means `livekit_url` is missing from the rendered `config.toml`,
-   not that LiveKit is down.
+   The endpoint requires an access token in v2.1.0 and answers 401 without one. Without native
+   minting an empty `rtc_transports` list means `livekit_url` is missing from the
+   rendered `config.toml`, not that LiveKit is down. With `rtc.native.enabled` the chart injects
+   `[global.livekit]` and the compatibility transport entry instead, so an empty list points at an
+   explicit override of one of the two.
 
 4. **Check logs:**
    ```bash
@@ -1042,7 +1142,7 @@ ingress:
 server_name: "matrix.example.org"
 
 image:
-  tag: "v1.9.4"
+  tag: "v2.1.0"
 
 persistence:
   data:

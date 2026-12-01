@@ -109,27 +109,30 @@ spec:
         - path:
             type: PathPrefix
             value: /_matrix
+        - path:
+            type: PathPrefix
+            value: /_tuwunel
       backendRefs:
         - name: tuwunel
           port: 8080
 ```
 
-The `matches` list is the Ingress apex rule's path set reproduced on a route: `/.well-known/matrix` and `/_matrix`, neither of them `/`. Both values carry no trailing slash, deliberately — `PathPrefix` matches on path element boundaries, so `/.well-known/matrix/` would stop matching the bare path a client probes before it appends `/client` or `/server`. Two objects are needed because `HTTPRoute` scopes paths per route, not per rule: the CRD has no rule-level `hostnames` — a `rules[]` entry carries `backendRefs`, `filters`, `matches`, `name`, `retry`, `sessionPersistence` and `timeouts`, and nothing that could bind a path to one hostname. The route reuses `gateway.parentRefs` and `gateway.annotations` — a controller opt-in has to reach every route the chart renders — and carries the same labels, `app.kubernetes.io/component: tuwunel` included.
+The `matches` list is the Ingress apex rule's path set reproduced on a route: `/.well-known/matrix`, `/_matrix` and `/_tuwunel`, none of them `/`. None of them carries a trailing slash, deliberately — `PathPrefix` matches on path element boundaries, so `/.well-known/matrix/` would stop matching the bare path a client probes before it appends `/client` or `/server`. Two objects are needed because `HTTPRoute` scopes paths per route, not per rule: the CRD has no rule-level `hostnames` — a `rules[]` entry carries `backendRefs`, `filters`, `matches`, `name`, `retry`, `sessionPersistence` and `timeouts`, and nothing that could bind a path to one hostname. The route reuses `gateway.parentRefs` and `gateway.annotations` — a controller opt-in has to reach every route the chart renders — and carries the same labels, `app.kubernetes.io/component: tuwunel` included.
 
-The split is what keeps the apex root unclaimed: `https://example.com/` matches neither prefix, so you can attach your own `HTTPRoute` (or Ingress) to the same listener for a site there without the homeserver in front of it. That mirrors the Ingress side, where the apex rule also carries only the two prefixes.
+The split is what keeps the apex root unclaimed: `https://example.com/` matches none of the prefixes, so you can attach your own `HTTPRoute` (or Ingress) to the same listener for a site there without the homeserver in front of it. That mirrors the Ingress side, where the apex rule also carries only those prefixes.
 
 `serverNameWellKnownOnly: true` narrows the path set further, to `/.well-known/matrix` alone — the layout upstream's [root-domain delegation guide](https://matrix-construct.github.io/tuwunel/deploying/root-domain-delegation.html) describes. The value needs a delegated domain: without one the apex would be the only hostname the routes serve, so the render refuses it ([Parent refs and hostnames](#parent-refs-and-hostnames) carries the message). It is inert with `includeServerName: false` — no apex hostname, hence no apex route — and it does not touch the homeserver route.
 
 Two ways back to a full apex on this path:
 
-- List the apex in `gateway.hostnames`. The catch-all route then carries it as well, so the apex serves everything again — including the admin surface, `/_tuwunel/*` and the RTC control paths, which the apex route alone does not cover.
+- List the apex in `gateway.hostnames`. The catch-all route then carries it as well, so the apex serves everything again — including the admin surface and the RTC control paths, which the apex route alone does not cover.
 - Or route what you need from the object you attach at the apex root.
 
 > **Warning:** the split changed the rendered objects for existing Gateway API installs: the apex used to be one of the catch-all route's hostnames, and it is now a route of its own with the Matrix path set. An install that relied on the apex catch-all for paths outside that set has to list the apex in `gateway.hostnames`, or reach those paths on the delegated domain. A delegated domain equal to `server_name` is not special-cased: the two routes then share the host, and the catch-all route keeps serving everything outside the Matrix prefixes there.
 
 ### The RTC route
 
-With `rtc.enabled` and `rtc.gateway.enabled` the chart adds another `HTTPRoute`, for `rtc.domain`. It is `rtc.enabled` that gates it, exactly like `rtc.ingress`: setting `rtc.gateway.enabled` alone renders nothing, and no error.
+With `rtc.enabled` and `rtc.gateway.enabled` the chart adds another `HTTPRoute`, for `rtc.domain`. It is `rtc.enabled` that gates it, exactly like `rtc.ingress`: setting `rtc.gateway.enabled` alone renders nothing, and no error. With `rtc.native.enabled` the route carries only the `/` rule to LiveKit — the JWT rule and its `<fullname>-jwt` backend are not rendered, because the homeserver mints the tokens.
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -177,7 +180,7 @@ spec:
           port: 7880
 ```
 
-The routing table is the RTC Ingress one reproduced on a route: the five JWT prefixes go to `<fullname>-jwt` on port 8080, everything else to `<fullname>-livekit` on `rtc.livekit.config.port` (7880 by default). The JWT port is hardcoded in the template, not derived from a value — if that Service's port ever changes, the route keeps pointing at 8080 and the Gateway controller reports `ResolvedRefs=False` instead of the chart failing. See [Matrix RTC with LiveKit](./rtc.md) for the JWT and LiveKit deployment behind these routes.
+Without `rtc.native.enabled` the routing table is the RTC Ingress one reproduced on a route: the five JWT prefixes go to `<fullname>-jwt` on port 8080, everything else to `<fullname>-livekit` on `rtc.livekit.config.port` (7880 by default). With native minting the JWT rule and its `<fullname>-jwt` backend are not rendered, so the route carries only the `/` rule. The JWT port is hardcoded in the template, not derived from a value — if that Service's port ever changes, the route keeps pointing at 8080 and the Gateway controller reports `ResolvedRefs=False` instead of the chart failing. See [Matrix RTC with LiveKit](./rtc.md) for the JWT and LiveKit deployment behind these routes.
 
 ## Required CRDs and versions
 
@@ -428,11 +431,11 @@ The two describe the same host differently, so do not compare their manifests 1:
 |                          | Ingress                                                                                 | Gateway API                                          |
 | ------------------------ | --------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | Object                    | `Ingress` `<fullname>`                                                                   | `HTTPRoute` `<fullname>`, plus `<fullname>-server-name` when the apex is rendered with a delegated domain |
-| `server_name` host        | split into `/.well-known/matrix` and `/_matrix` `Prefix` paths, leaving the root unclaimed | a route of its own with the same path set and no `/` rule; without delegation the apex sits on the catch-all route instead |
+| `server_name` host        | split into `/.well-known/matrix`, `/_matrix` and `/_tuwunel` `Prefix` paths, leaving the root unclaimed | a route of its own with the same path set and no `/` rule; without delegation the apex sits on the catch-all route instead |
 | `serverNameWellKnownOnly: true` | the apex rule keeps only the `/.well-known/matrix` path; the TLS host list and the catch-all rules are unchanged | the apex route keeps only the `/.well-known/matrix` path; the homeserver route is unchanged |
 | Delegated host            | its own `/` path set                                                                      | the catch-all rule on `<fullname>`, hostname in its `hostnames` |
 | Extra hostnames           | `ingress.extraHosts`                                                                      | `gateway.hostnames`                                  |
-| `includeServerName: false` | drops the `server_name` rule and its TLS host, so the apex `/.well-known/matrix` and `/_matrix` paths go with them | drops the `server_name` hostname and the apex route with it; refused when that would leave the homeserver route's list empty, since an empty list matches every hostname the listener serves |
+| `includeServerName: false` | drops the `server_name` rule and its TLS host, so the apex `/.well-known/matrix`, `/_matrix` and `/_tuwunel` paths go with them | drops the `server_name` hostname and the apex route with it; refused when that would leave the homeserver route's list empty, since an empty list matches every hostname the listener serves |
 | TLS                       | chart-managed: `ingress.tls`, `ingress.tlsSecretName`                                     | the Gateway listener owns TLS and hostname binding   |
 | Class/controller          | `ingress.class` + an IngressClass                                                         | `parentRefs` + a Gateway your controller serves      |
 
