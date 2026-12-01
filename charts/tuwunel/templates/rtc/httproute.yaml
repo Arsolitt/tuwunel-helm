@@ -24,6 +24,10 @@ spec:
   hostnames:
     - {{ .Values.rtc.domain }}
   rules:
+    {{- /* Native LiveKit has no JWT service to attach these matches to;
+           tuwunel serves the token endpoint and the webhook under /_tuwunel on
+           the homeserver host. */}}
+    {{- if not .Values.rtc.native.enabled }}
     - matches:
         {{- range $jwtPaths }}
         - path:
@@ -33,6 +37,7 @@ spec:
       backendRefs:
         - name: {{ $fullName }}-jwt
           port: 8080
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix

@@ -1,0 +1,37 @@
+# Scenario: Matrix RTC with native LiveKit tokens (MSC4195) instead of the JWT
+# service.
+#
+# Exercises the native branch of the rtc/* and tuwunnel templates: no
+# <release>-jwt Deployment or Service, [global.livekit] and the compatibility
+# rtc_transports entry injected into config.toml with no livekit_url, the
+# LiveKit webhook pointed at the homeserver's /_tuwunel/livekit/webhook, the RTC
+# Ingress keeping only the `/` rule, and LIVEKIT_KEY/LIVEKIT_SECRET reaching the
+# init container's envsubst environment from rtc.livekit.envFromSecret (the
+# fallback native uses when rtc.native.envFromSecret is empty).
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  native:
+    enabled: true
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  ingress:
+    enabled: true
+    class: nginx
+    tls: true
+
+  gateway:
+    enabled: true
+    parentRefs:
+      - name: ci-gateway
+
+config:
+  global:
+    allow_federation: false

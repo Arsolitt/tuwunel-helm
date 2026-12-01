@@ -1,9 +1,11 @@
 {{- if .Values.rtc.enabled -}}
-{{/* Defaults the pairing needs but that are easy to get wrong: lk-jwt-service
-     validates the webhook calls LiveKit makes back into it, and a room that is
-     auto-created on a token request is exactly the hole the JWT service is
-     meant to close. Every key is only added when the user did not set it or its
-     sub-key, so an existing LiveKit configuration renders unchanged. */}}
+{{/* Defaults the pairing needs but that are easy to get wrong: the token issuer
+     validates the webhook calls LiveKit makes back into it - lk-jwt-service
+     with the chart's JWT service, the homeserver itself under rtc.native - and
+     a room that is auto-created on a token request is exactly the hole the
+     issuer is meant to close. Every key is only added when the user did not
+     set it or its sub-key, so an existing LiveKit configuration renders
+     unchanged. */}}
 {{- $cfg := deepCopy .Values.rtc.livekit.config }}
 {{- if not (hasKey $cfg "keys") }}
   {{- $_ := set $cfg "keys" (dict "${LIVEKIT_KEY}" "${LIVEKIT_SECRET}") }}
@@ -18,7 +20,15 @@
   {{- $_ := set $webhook "api_key" "${LIVEKIT_KEY}" }}
 {{- end }}
 {{- if not (hasKey $webhook "urls") }}
+{{- if .Values.rtc.native.enabled }}
+  {{- /* Native: tuwunel owns the token endpoint and the webhook handler, so
+         LiveKit calls back into the homeserver itself. The Service name and
+         port are the chart's own single knobs - no JWT Service exists to name
+         here. */}}
+  {{- $_ := set $webhook "urls" (list (printf "http://%s.%s.svc:%v/_tuwunel/livekit/webhook" (include "tuwunel.fullname" .) .Release.Namespace .Values.service.port)) }}
+{{- else }}
   {{- $_ := set $webhook "urls" (list (printf "http://%s-jwt:8080/sfu_webhook" (include "tuwunel.fullname" .))) }}
+{{- end }}
 {{- end }}
 {{- $_ := set $cfg "webhook" $webhook }}
 apiVersion: v1

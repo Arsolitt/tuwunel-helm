@@ -345,11 +345,11 @@ jobs:
 
       # No schema can express this either: serverNameWellKnownOnly is a plain
       # boolean and both layouts are valid manifests - the same Ingress accepts
-      # a rule with one path or two, and a Gateway accepts both routes either
+      # a rule with one path or three, and a Gateway accepts both routes either
       # way - so only the value decides which one is rendered. The fixture is
       # rendered both ways and each layout asserted on the render, so a
-      # condition that dropped /_matrix everywhere, or that let the apex route
-      # claim the apex root, has to fail here.
+      # condition that dropped /_matrix or /_tuwunel everywhere, or that let the
+      # apex route claim the apex root, has to fail here.
       - name: The apex serves only the well-known documents when it is narrowed
         run: |
           set -euo pipefail
@@ -465,11 +465,11 @@ jobs:
 
           # The same fixture with the value off: the apex route exists either
           # way, only its path set changes - so a condition that dropped
-          # /_matrix everywhere cannot render this.
+          # /_matrix or /_tuwunel everywhere cannot render this.
           manifests = docs(widened)
           apex_paths = ingress_paths(manifests, APEX)
-          require(apex_paths is not None and set(apex_paths) == {DISCOVERY, "/_matrix"},
-                  f"with serverNameWellKnownOnly=false the apex Ingress rule renders {apex_paths}: the discovery path and /_matrix are both expected")
+          require(apex_paths is not None and set(apex_paths) == {DISCOVERY, "/_matrix", "/_tuwunel"},
+                  f"with serverNameWellKnownOnly=false the apex Ingress rule renders {apex_paths}: the discovery path, /_matrix and /_tuwunel are all expected")
           found = routes(manifests)
           require(len(found) == 2, f"with serverNameWellKnownOnly=false the render has {len(found)} HTTPRoutes, expected both")
           apex_routes = [route for route in found if APEX in route["hostnames"]]
@@ -477,8 +477,8 @@ jobs:
                   f"with serverNameWellKnownOnly=false the apex is in {len(apex_routes)} route hostname lists, expected the apex route alone")
           if len(apex_routes) == 1:
               matches = apex_routes[0]["matches"]
-              require(set(matches) == {("PathPrefix", DISCOVERY), ("PathPrefix", "/_matrix")},
-                      f"with serverNameWellKnownOnly=false {apex_routes[0]['name']} matches {matches}: the discovery path and /_matrix are both expected")
+              require(set(matches) == {("PathPrefix", DISCOVERY), ("PathPrefix", "/_matrix"), ("PathPrefix", "/_tuwunel")},
+                      f"with serverNameWellKnownOnly=false {apex_routes[0]['name']} matches {matches}: the discovery path, /_matrix and /_tuwunel are all expected")
               require(("PathPrefix", "/") not in matches,
                       f"with serverNameWellKnownOnly=false {apex_routes[0]['name']} claims the apex root, which the split leaves to whatever else serves the apex")
           main_routes = [route for route in found if APEX not in route["hostnames"]]

@@ -82,7 +82,9 @@ spec:
 {{- /* The apex host's Matrix surface, on a route of its own: it renders
        whenever the apex is served next to a delegated domain, and
        serverNameWellKnownOnly decides how much of it is claimed here - the
-       discovery prefix alone, or that prefix and /_matrix. Never `/`, so the
+       discovery prefix alone, or that prefix, /_matrix and /_tuwunel - the
+       last one carries the SSO callback, the built-in OIDC endpoints, the
+       LiveKit webhook and the server-version endpoint. Never `/`, so the
        apex root stays free for whatever else serves the apex and attaches its
        own route there. It reuses gateway.parentRefs and the annotations above -
        a controller opt-in has to reach every route the chart renders - and
@@ -113,6 +115,9 @@ spec:
         - path:
             type: PathPrefix
             value: /_matrix
+        - path:
+            type: PathPrefix
+            value: /_tuwunel
         {{- end }}
       backendRefs:
         - name: {{ $fullName }}
