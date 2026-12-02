@@ -21,4 +21,4 @@ sources:
 - https://github.com/Arsolitt/tuwunel-helm
 - https://github.com/matrix-construct/tuwunel
 type: application
-version: 2.2.4
+version: 2.3.0
