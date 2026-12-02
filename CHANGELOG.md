@@ -14,6 +14,58 @@ of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.3.0] - 2026-12-02
+
+### Added
+
+- **Opt-in hardening objects.** A permission-less ServiceAccount with token automount off, a
+  PodDisruptionBudget, a default-deny NetworkPolicy, and a LiveKit-only ServiceMonitor. All are off
+  by default except the ServiceAccount.
+- **The LiveKit metrics path is real.** With `metrics.serviceMonitor.enabled`, the chart injects
+  `metrics.serviceMonitor.port` (default `6789`) as `rtc.livekit.config.prometheus.port`, renders a
+  `metrics` container and Service port, and points the ServiceMonitor at it. A divergent
+  `prometheus.port` or a collision with the LiveKit HTTP/TCP port fails the render; enabling the
+  monitor rolls the RTC pod.
+- **Schema and template guards** for required blocks, PDB bounds, log directive lists, literal image
+  tags, DNS-1123 ServiceAccount names, normalized backup and database paths, cron whitespace, backup
+  path collisions, exposure hosts, Service transitions, and RTC credentials and ports. The Gateway
+  refuses `serverNameWellKnownOnly` with a self-delegating `config.global.well_known.server`; the
+  RTC collision guard compares only the hosts the homeserver routes carry; `server_name` is
+  validated only when it is rendered.
+- **Supply-chain and release tooling.** Image digests are supported and validated; actions and
+  Kubernetes schemas are pinned by commit and checksum; the release package and OCI artifact are
+  signed keylessly with build provenance; the schema tarball is cached but still verified on every
+  run; the release `--latest` flag is semver-gated; the Renovate config is valid again and the
+  kubectl pin keeps its `v` prefix.
+
+### Changed
+
+- `server_name` is required, `service.port` must be 1024-65535, chart version bumps no longer
+  recreate the homeserver pod, PVCs are retained by default, and the hardening objects are values.
+- The `loadBalancerClass` guard fires only while both the live and rendered Service are
+  `LoadBalancer`s. A type change away from `LoadBalancer` is allowed by the API and is no longer
+  refused; add/change/remove on a live LoadBalancer still requires delete/recreate.
+- Schema validation is stricter: a PDB bound outside the accepted shapes, a templated non-main
+  image tag, a null required block, or a backup path at or under `/data` now fails the render
+  instead of being accepted or failing later.
+- `LIVEKIT_JWT_PORT` is documented as deprecated but still read; the chart refuses it because it
+  sets `LIVEKIT_JWT_BIND` and the service will not start with both.
+
+### Fixed
+
+- The `loadBalancerClass` guard no longer refuses legal Service type changes.
+- An explicit `config.global.database_backup_path` is compared normalized but rendered as written;
+  only the chart-injected value is rendered normalized.
+- Cron whitespace no longer reaches the crontab as extra fields, a schedule with a trailing newline
+  is accepted, and the unused `assertCron` wrapper was removed.
+- The default LiveKit image/tag and the kubectl pin are managed with the correct Renovate rules.
+
+### Security
+
+- Images are pinned by digest where the chart supports it, actions and schemas by commit and
+  checksum, and the release package is signed keylessly with build provenance. The tracked-secret
+  and selector gates run in CI.
+
 ## [2.2.4] - 2026-12-01
 
 ### Changed
