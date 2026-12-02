@@ -86,3 +86,13 @@ Findings and dispositions:
 - Security (info): the docs claimed a two-expression cron block fails in the template, but the schema's five-field pattern refuses it first. Corrected in `docs/backups.md`, `docs/troubleshooting.md`, `docs/internals.md`; the template branch is now described as defense-in-depth.
 - Orchestrator extra: `docs/development.md` said `hack/` holds eight scripts and its tree omitted the two new ones; now ten scripts with the full tree.
 - Post-fix verification: `hack/docs-check.py` (302 headings), the wave gate, the cron fixture grep, PDB null/empty renders, and an `assertCron`-free grep all pass.
+
+## Exit state
+
+- Branch `feat/audit-remediation`: six signed commits over 35b6292 (including this run-log commit), not pushed; PR #17 untouched.
+- Commits: `f71c712` schema/paths/cron/release guards, `8efcd7a` LiveKit metrics/RTC guard/JWT, `c5ff8e2` docs, `b2374d9` release-latest SemVer validation, `6e63a8d` review fixes, this run-log commit.
+- Verified at HEAD: wave gate (lint, all positive renders, 42 schema refusals, 41 template refusals, selector, rtc metrics, docs, secret, script syntax); join matrix (Helm 4/3, kubeconform 1.31.0/1.37.0 `Skipped: 0`, release-flag cases, packaging, runtime 22/22); review fixes re-gated; `docs-check` 302 headings.
+- CI-only or not run: the GitHub Actions run itself, the cache hit/miss path, the kind gate (cannot create a classed LoadBalancer; the `loadBalancerClass` guard is upgrade-only), keyless signing/attestation, and the scheduled Trivy scan.
+- Working tree: the user's `.gitignore` edit and untracked `AUDIT.md` + `specs/` remain; chart version still 2.2.4, appVersion v2.1.0.
+- Packaging note: `specs/audit-followup/run.md` and `specs/audit-followup/review/{diff.patch,stat.txt,commits.txt}` were committed by the flow as review evidence. Drop them before a code-only PR if the spec should not be published; no push has happened.
+- Push, PR update, merge, tag, and release remain the user's explicit call.
