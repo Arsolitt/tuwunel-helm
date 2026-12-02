@@ -1,10 +1,10 @@
 # Single pipeline for the chart: quality gate on every change, release on a tag.
 #
 # Job ids are the status-check contexts (`lint`, `lint-helm3`, `schema`,
-# `runtime`, `release-tag`, `release`); the first four are meant to be required
-# on pull requests. There is deliberately no `paths:` filter on `pull_request` -
-# a job skipped by a path filter never reports a status, so requiring it would
-# block every merge that does not touch those paths.
+# `runtime`, `kind`, `release-tag`, `release`); the first five are meant to be
+# required on pull requests. There is deliberately no `paths:` filter on
+# `pull_request` - a job skipped by a path filter never reports a status, so
+# requiring it would block every merge that does not touch those paths.
 #
 #   lint         renders the chart defaults and every ci/*-values.yaml scenario
 #                plus every ci/render-only/*.yaml fixture, and validates each
@@ -23,18 +23,23 @@
 #                silently.
 #   runtime      starts the real image on every ci/*-values.yaml scenario (see
 #                hack/runtime-check.sh); ci/render-only/ is rendered only.
+#   kind         installs the previous release into a kind cluster, upgrades it
+#                to the current tree, proves the headless -> NodePort guard
+#                refuses the Service transition, and installs a fresh NodePort
+#                release (see hack/kind-check.sh). Its fixtures disable
+#                persistence: kind ships no default StorageClass.
 #
-# Those four run on pull requests, on pushes to main and on release tags: a tag
+# Those five run on pull requests, on pushes to main and on release tags: a tag
 # is released by the same gates the branch is held to.
 #
 #   release-tag  runs on a `v<version>` tag: the version is either
 #                `<major>.<minor>.<patch>` (the stable track) or
 #                `<major>.<minor>.<patch>-rc.<n>` (the release candidate track),
 #                the CHANGELOG.md section the release body comes from has to
-#                exist, and the tagged commit has to be on main. The four gates
+#                exist, and the tagged commit has to be on main. The gates
 #                above depend on it (`needs`), so it fails in seconds and their
-#                ~40-minute runtime never starts; on pull requests and main
-#                pushes it is skipped and the gates run.
+#                runtimes never start; on pull requests and main pushes it is
+#                skipped and the gates run.
 #   release      runs on a tag, after those gates: the chart is packaged with the
 #                tag's version stamped into it (`helm package --version`), the
 #                release and the gh-pages index entry are published under the
@@ -75,6 +80,10 @@ env:
   # supports Helm 3.22.1 and newer; the runtime and kubeconform gates stay on
   # the pinned Helm 4.
   HELM3_VERSION: 3.22.1
+  # The `kind` job installs these with the kind action; the chart supports
+  # Kubernetes 1.31+, and kind v0.33.0's default node image is newer than that.
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.37.1
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   # JSON schemas for the Gateway API kinds the chart can render. kubeconform has
@@ -875,6 +884,64 @@ jobs:
       - name: Start the image and probe it the way the manifests say
         run: hack/runtime-check.sh "$CHART_DIR"
 
+  # The render gates only prove the manifests have the right *shape*. This job
+  # hands them to a real API server: it installs the previous release, upgrades
+  # it to the current tree, and proves the guards that only a live cluster can
+  # exercise - the immutable Service clusterIP transition (the headless ->
+  # NodePort upgrade must be refused with the delete/recreate command), and a
+  # fresh NodePort install that must succeed. Both fixtures disable
+  # persistence because kind has no default StorageClass. The kind action only
+  # installs the binaries (install_only); the script creates and deletes the
+  # cluster so its trap can clean up after a failure too.
+  kind:
+    name: Apply and upgrade on a kind cluster
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # The previous release is read from GHCR with the workflow token; a
+      # private package needs this read scope and nothing else.
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # `install_only` installs kind and kubectl without creating a cluster:
+      # hack/kind-check.sh owns the cluster's lifetime and its name. The
+      # action's post step still probes for its optional local registry; a
+      # missing one must not fail the job.
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          ignore_failed_clean: true
+          version: ${{ env.KIND_VERSION }}
+          kubectl_version: ${{ env.KUBECTL_VERSION }}
+
+      # The previous chart is pulled over OCI. The workflow token is the
+      # credential when the package is private; a fork pull request may get a
+      # token GHCR refuses, and the public package still pulls anonymously, so
+      # the login is a warning rather than a failure.
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! echo "$GITHUB_TOKEN" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" --password-stdin; then
+            echo "::warning::GHCR login failed; the previous chart must pull anonymously"
+          fi
+
+      - name: Install, upgrade and test on kind
+        run: hack/kind-check.sh "$CHART_DIR"
+
   # The tag is a release request: its shape, the CHANGELOG section the release
   # body comes from, and the branch it was cut from are checked here, before the
   # expensive gates start.
@@ -914,7 +981,7 @@ jobs:
   release:
     name: Release chart
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [release-tag, lint, lint-helm3, schema, runtime]
+    needs: [release-tag, lint, lint-helm3, schema, runtime, kind]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
