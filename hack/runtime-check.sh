@@ -49,6 +49,13 @@
 #      which is all this gate used to do, is exactly what hides a sidecar that
 #      cannot start its own job. A schedule that cannot fire in time (say
 #      `0 3 * * *`) falls back to that single hand-run signal, and says so.
+#   8. once that backup repository exists, run the documented restore drill on
+#      it: the same rendered image, entrypoint, user, env and config, the backup
+#      volume read-write, and a *fresh* database path in place of the live
+#      tmpfs. The one-shot server has to exit 0 and log `Restored database
+#      backup`; then a normal server starts on the restored files and has to
+#      pass the rendered probe and readiness URL. A fixture without backups
+#      never enters this leg.
 #
 # A container that exits on its own is a failure of that fixture, never a slow
 # start.
@@ -97,7 +104,7 @@ fail() {
     echo "--- $backup_container (running: $(docker inspect -f '{{.State.Running}}' "$backup_container"), exit code $(docker inspect -f '{{.State.ExitCode}}' "$backup_container")) ---"
     docker logs "$backup_container" 2>&1 | tail -20 || true
   fi
-  for extra in "$livekit_container" "$jwt_container"; do
+  for extra in "$restore_container" "$restored_container" "$livekit_container" "$jwt_container"; do
     [ -n "$extra" ] || continue
     docker inspect "$extra" >/dev/null 2>&1 || continue
     echo "--- $extra (running: $(docker inspect -f '{{.State.Running}}' "$extra"), exit code $(docker inspect -f '{{.State.ExitCode}}' "$extra")) ---"
@@ -113,9 +120,19 @@ shopt -s nullglob
 
 container=""
 backup_container=""
+restore_container=""
+restored_container=""
 livekit_container=""
 jwt_container=""
 cleanup() {
+  # The restore one-shot and the server started on its output are independent of
+  # the live server's namespace; remove them before it. Leaving a restore
+  # container behind would keep a restore loop alive, which is the documented
+  # danger.
+  for restore_extra in "$restore_container" "$restored_container"; do
+    [ -n "$restore_extra" ] || continue
+    docker rm -f "$restore_extra" >/dev/null 2>&1 || true
+  done
   # The RTC pods are independent of the server's namespace; remove them first so
   # a failed RTC leg never leaves a listener behind.
   for rtc_container in "$jwt_container" "$livekit_container"; do
@@ -229,6 +246,8 @@ for values in "$chart_dir"/ci/*-values.yaml; do
   index=$((index + 1))
   container="tuwunel-ci-${run_id}-${index}"
   backup_container=""
+  restore_container=""
+  restored_container=""
   livekit_container=""
   jwt_container=""
   host_port=$(free_port $((18080 + index - 1)))
@@ -1333,6 +1352,90 @@ PY
     fi
     backup_evidence=$(docker logs "$container" 2>&1 | grep -o 'Created database backup.*' | tail -1 || true)
     echo "     backup ok after $((SECONDS - backup_start))s: ${backup_evidence:-a backup repository exists under $BACKUP_PATH}"
+
+    # 8. The documented restore drill, on the backup that just appeared: a
+    #    one-shot server with the rendered image, entrypoint, user, env and
+    #    config, the backup repository read-write, and a fresh database path in
+    #    place of the live tmpfs. It restores the newest backup, exits because
+    #    of `--execute`, and has to log `Restored database backup`.
+    restore_db="$work/restore-db"
+    mkdir -p "$restore_db"
+    chmod 777 "$restore_db"
+    restore_container="${container}-restore"
+    echo "     restore $BACKUP_PATH -> $DB_PATH (fresh $restore_db; the live server keeps its own)"
+    docker run -d --name "$restore_container" \
+      ${main_entrypoint[@]+"${main_entrypoint[@]}"} \
+      ${main_user[@]+"${main_user[@]}"} \
+      --read-only --tmpfs /tmp:rw,mode=1777 \
+      --env-file "$work/env.list" \
+      -v "$work/substituted:${CONFIG_DIR}:ro" \
+      -v "$restore_db:${DB_PATH}" \
+      ${backup_mount[@]+"${backup_mount[@]}"} \
+      "$image" --restore-backup --maintenance --execute "server shutdown" >/dev/null \
+      || fail "the restore container could not be started from $image"
+
+    restore_start=$SECONDS
+    while [ "$(docker inspect -f '{{.State.Running}}' "$restore_container")" = "true" ]; do
+      [ $((SECONDS - restore_start)) -lt "${RUNTIME_CHECK_TIMEOUT:-180}" ] \
+        || fail "the restore container was still running after ${RUNTIME_CHECK_TIMEOUT:-180}s (a missing --execute leaves the server in maintenance mode)"
+      sleep 1
+    done
+    restore_rc=$(docker inspect -f '{{.State.ExitCode}}' "$restore_container")
+    [ "$restore_rc" = "0" ] \
+      || fail "the restore container exited $restore_rc instead of 0"
+    restore_evidence=$(docker logs "$restore_container" 2>&1 | grep -o 'Restored database backup.*' | tail -1 || true)
+    [ -n "$restore_evidence" ] \
+      || fail "the restore container exited 0 but logged no 'Restored database backup' line"
+    docker rm -f "$restore_container" >/dev/null
+    restore_container=""
+    echo "     restore ok after $((SECONDS - restore_start))s: $restore_evidence"
+
+    # The restored files have to be a readable database: a normal start with the
+    # same image, entrypoint, user, env and config but $restore_db at the
+    # database path must pass the rendered probe and readiness URL.
+    restored_container="${container}-restored"
+    restored_port=$(free_port $((host_port + 10)))
+    restored_started=""
+    for _ in 1 2 3 4 5; do
+      if run_err=$(docker run -d --name "$restored_container" \
+          ${main_entrypoint[@]+"${main_entrypoint[@]}"} \
+          ${main_user[@]+"${main_user[@]}"} \
+          --read-only --tmpfs /tmp:rw,mode=1777 \
+          --env-file "$work/env.list" \
+          -v "$work/substituted:${CONFIG_DIR}:ro" \
+          -v "$restore_db:${DB_PATH}" \
+          ${backup_mount[@]+"${backup_mount[@]}"} \
+          -p "127.0.0.1:${restored_port}:${MAIN_PORT}" \
+          "$image" ${main_argv[@]+"${main_argv[@]}"} 2>&1 >/dev/null); then
+        restored_started=1
+        break
+      fi
+      case "$run_err" in
+        *"port is already allocated"* | *"address already in use"*)
+          docker rm -f "$restored_container" >/dev/null 2>&1 || true
+          restored_port=$(free_port $((restored_port + 1)))
+          ;;
+        *) break ;;
+      esac
+    done
+    [ -n "$restored_started" ] \
+      || fail "the restored server could not be started: ${run_err:-docker run failed}"
+
+    if [ "${#PROBE_CMD[@]}" -gt 0 ]; then
+      restored_deadline=$((SECONDS + ${RUNTIME_CHECK_TIMEOUT:-180}))
+      while ! docker exec "$restored_container" ${PROBE_CMD[@]+"${PROBE_CMD[@]}"} >/dev/null 2>&1; do
+        if [ "$(docker inspect -f '{{.State.Running}}' "$restored_container")" != "true" ]; then
+          fail "the restored server exited on its own (exit code $(docker inspect -f '{{.State.ExitCode}}' "$restored_container")) instead of serving"
+        fi
+        [ "$SECONDS" -lt "$restored_deadline" ] \
+          || fail "the rendered probe command never exited 0 on the restored server within ${RUNTIME_CHECK_TIMEOUT:-180}s"
+        sleep 1
+      done
+    fi
+    echo "     restored server serves $ready_scheme://127.0.0.1:${restored_port}${READY_PATH} (probe [${PROBE_CMD[*]:-none}])"
+    wait_http "the restored server" "$restored_container" "$ready_scheme" "$restored_port" "$READY_PATH"
+    docker rm -f "$restored_container" >/dev/null
+    restored_container=""
   elif [ -n "$BACKUP_SKIP" ]; then
     echo "     backup skipped: $BACKUP_SKIP"
   fi

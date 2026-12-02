@@ -81,7 +81,10 @@ The server container runs with `readOnlyRootFilesystem: true`, so the only writa
 | `backup` | PVC `<fullname>-backup` (only when `backup.enabled`) | `backup.path` (default `/backups`) | Online database backups |
 | `backup-crontabs` | ConfigMap `<fullname>-backup-crontabs` (only when `backup.scheduled`) | `/etc/crontabs` in the sidecar | The single crontab line |
 
-> **Danger:** Because the root filesystem is read-only, `config.global.database_path` pointed anywhere outside `/data` moves the database off every writable volume. Keep it under `/data` — see [Storage and media](./storage-and-media.md).
+> **Danger:** Because the root filesystem is read-only, `config.global.database_path` has to be
+> inside `/data` or inside an `extraVolumeMounts` mount path. The render refuses anything else:
+> `config.global.database_path "/var/lib/db" must be under /data or under one of the extraVolumeMounts mount paths (/data); otherwise the database is not on a mounted volume and is lost with the container`.
+> See [Storage and media](./storage-and-media.md).
 
 ## The config processor init container
 
@@ -93,7 +96,8 @@ The server container runs with `readOnlyRootFilesystem: true`, so the only writa
 | `command` | `["/bin/sh", "-c"]` |
 | `args` | `envsubst < /tmp/config-template/config.toml > /tmp/config/config.toml` |
 | `volumeMounts` | `config-template` → `/tmp/config-template`, `config` → `/tmp/config`, `tmp` → `/tmp` |
-| `env` | Your `env`, `envRaw` and `envFromSecret` entries — and nothing else. The block is emitted only when at least one of the three is non-empty; `envFromSecret` entries are resolved through `secretKeyRef` like everywhere else |
+| `securityContext` | `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]` — no `runAs*` fields, so the pod-level `runAsNonRoot`/uid 2020/`seccompProfile` apply |
+| `env` | Your `env`, `envRaw` and `envFromSecret` entries — plus `LIVEKIT_KEY`/`LIVEKIT_SECRET` from the resolved RTC map when `rtc.native.enabled` is true. The block is emitted only when at least one source is non-empty; `envFromSecret` entries are resolved through `secretKeyRef` like everywhere else |
 
 The substitution step has consequences you cannot see in the ConfigMap:
 
@@ -157,24 +161,26 @@ Two layouts are derived rather than defaulted, and both matter as soon as you de
 
 ### Thread count from the CPU limit
 
-`TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` both come from `resources.limits.cpu`, with a type-sensitive rule that deserves a table of its own (all values measured with `helm template`):
+`TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` both come from `resources.limits.cpu`, with Kubernetes quantity semantics (all values measured with `helm template`):
 
 | `resources.limits.cpu` | Derived threads |
 |---|---|
 | unset | `1` |
 | `1` (number, the chart default) | `1` |
 | `2` (number) | `2` |
-| `0.25` (number) | `0.25` — passed through unchanged |
+| `0.25` (number) | `1` — fractional cores round up |
 | `"1"` (string) | `1` |
-| `"2"` (string) | `1` — a bare string is millicores: 2000m ÷ 1000 |
-| `"100m"`, `"500m"`, `"1000m"` | `1` |
+| `"2"` (string) | `2` — a bare number is cores, not millicores |
+| `"100m"`, `"250m"`, `"500m"`, `"1000m"` | `1` |
 | `"1500m"`, `"2000m"` | `2` |
 | `"0.5"` | `1` |
 | `"1.5"` | `2` |
+| `0`, `"0m"` | render fails: `resources.limits.cpu must be greater than zero: got "0"` |
+| `"banana"` | render fails: `resources.limits.cpu must be a positive CPU quantity such as "1500m" or "2": got "banana"` |
 
-A string limit has a trailing `m` stripped, a value containing `.` is `ceil`ed and multiplied by 1000, and the result is rounded up to whole threads unless it divides evenly by 1000. Quoting the CPU limit (or setting it with `--set-string`) therefore reads as millicores and silently leaves the server with one worker.
+The `m` suffix is the only millicore form: it is stripped, divided by 1000 and rounded up. Everything else is a core count, fractional or not, also rounded up. Zero, a negative value and an unparseable string fail the render rather than yield a runtime with no worker; the result is never below `1`.
 
-**Never derived** (fixed in the templates or required from you): `server_name` (required, non-empty), `replicas` (hardcoded `1` on all three workloads), the pod and container security context, and the probe commands themselves.
+**Never derived** (fixed in the templates or required from you): `server_name` (required, non-empty), `replicas` (hardcoded `1` on all three workloads), the fixed security contexts for the homeserver/RTC JWT/test pods, and the probe commands themselves. The LiveKit security contexts are values, not derived.
 
 ## Render-time guards
 
@@ -185,9 +191,13 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | Required `server_name` | `server_name` is empty | `You must set a server name otherwise no one will be able to reach you` |
 | Port agreement | `config.global.port` is set and differs from `service.port` | `config.global.port (8008) must equal service.port (8080): the chart sets TUWUNEL_PORT from service.port` |
 | Server-name agreement | `config.global.server_name` is set and differs from `server_name` | `config.global.server_name (other.example) must equal server_name (matrix.ci.example): the chart sets TUWUNEL_SERVER_NAME from server_name` |
+| Selector migration | a live StatefulSet or RTC Deployment still selects its pods on `helm.sh/chart` | `the live release still selects its pods with the chart version in spec.selector.matchLabels, which chart 2.0.1 and older rendered from helm.sh/chart. A workload's selector is immutable, so the API server refuses this upgrade ("spec.selector: Invalid value: ...: field is immutable"). Run the commands below once and start the upgrade again.` followed by the delete commands |
 | Ingress class | `ingress.enabled` with an empty `ingress.class` | `If ingress.enabled is set to true, ingress.class is required` |
 | Gateway parentRefs | `gateway.enabled` without `gateway.parentRefs` | `gateway.enabled needs gateway.parentRefs: the chart renders HTTPRoutes that attach to a Gateway you run, it does not create one` |
+| Include-serverName Ingress | `includeServerName: false` with no delegated domain and no `ingress.extraHosts` | `includeServerName=false leaves the Ingress without a hostname: server_name is its only host unless the delegated domain (config.global.well_known.server) or ingress.extraHosts supplies one` |
+| Include-serverName Gateway | the same on the Gateway path with no `gateway.hostnames` | `includeServerName=false leaves the HTTPRoute without a hostname: server_name is its only hostname unless the delegated domain (config.global.well_known.server) or gateway.hostnames supplies one; a route with an empty hostnames list matches every hostname its listener serves` |
 | RTC route parentRefs | `rtc.gateway.enabled` without `rtc.gateway.parentRefs` or `gateway.parentRefs` | `rtc.gateway.enabled needs parentRefs: set rtc.gateway.parentRefs, or gateway.parentRefs to share the homeserver's` |
+| Native tokens without RTC | `rtc.native.enabled` with `rtc.enabled: false` | `rtc.native.enabled needs rtc.enabled: native LiveKit tokens replace this chart's JWT service, which only renders with the RTC stack enabled` |
 | UDP media route, mode | `rtc.livekit.gateway.udpRoute` while `rtc.livekit.networkMode` is not `pod` | `rtc.livekit.gateway.udpRoute needs rtc.livekit.networkMode=pod (it is "hostNetwork"): with hostNetwork the media ports are node ports, and the Service exposes rtc-udp only in pod mode` |
 | UDP media route, port | `udpRoute` without `rtc.livekit.config.rtc.udp_port` | `rtc.livekit.gateway.udpRoute needs rtc.livekit.config.rtc.udp_port: the Service exposes no rtc-udp port without it` |
 | UDP media route, parentRefs | `udpRoute` without `rtc.livekit.gateway.parentRefs` or `gateway.parentRefs` | `rtc.livekit.gateway.udpRoute needs parentRefs: set rtc.livekit.gateway.parentRefs, or gateway.parentRefs to share the homeserver's` |
@@ -196,6 +206,81 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | TCP media route, parentRefs | `tcpRoute` without `rtc.livekit.gateway.parentRefs` or `gateway.parentRefs` | `rtc.livekit.gateway.tcpRoute needs parentRefs: set rtc.livekit.gateway.parentRefs, or gateway.parentRefs to share the homeserver's` |
 | Pod-mode UDP range | `rtc.livekit.networkMode: pod` with a range in `config.rtc.udp_port` | `rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot expose a UDP port range; set a single port (e.g. 7882) or use rtc.livekit.networkMode=hostNetwork` |
 | Pod-mode range-only config | `networkMode: pod` with `port_range_start`/`port_range_end` and no `udp_port` | `rtc.livekit.networkMode=pod needs rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot forward rtc.livekit.config.rtc.port_range_start/end, so media would have no path to the pod (use a single udp_port, or networkMode=hostNetwork)` |
+| RTC port empty | `rtc.livekit.config.port` is absent or empty | `rtc.livekit.config.port is empty: the LiveKit container port, this Service, the RTC Ingress and the RTC HTTPRoute are all built from rtc.livekit.config.port, so a release without it cannot be applied; set a port (the chart's default is 7880)` |
+| RTC port collision | `rtc.livekit.config.port` equals `rtc.livekit.config.rtc.tcp_port` | `rtc.livekit.config.port and rtc.livekit.config.rtc.tcp_port are both 7881: the ci-tuwunel-livekit Service would declare two TCP ports with the same port number, which the API server rejects; give the RTC TCP port a distinct value` |
+| RTC port/range bounds | a port key is non-numeric or outside 1–65535 | `rtc.livekit.config.port: 70000 is outside the valid port range 1-65535, and it is rendered verbatim as the LiveKit container port, the port of ci-tuwunel-livekit and the backend port of the RTC Ingress and the RTC HTTPRoute` (the `tcp_port`/`udp_port`/`port_range_*` variants name their own key) |
+| RTC range order | `port_range_start` > `port_range_end` in `hostNetwork` mode | `rtc.livekit.config.rtc.port_range_start 50200 is greater than rtc.livekit.config.rtc.port_range_end 50100: the UDP media range would be empty` |
+| RTC range halves | only one of `port_range_start`/`port_range_end` set in `hostNetwork` mode | `rtc.livekit.config.rtc.port_range_start and rtc.livekit.config.rtc.port_range_end go together: set both halves of the UDP media range, or neither` |
+| RTC TCP/range overlap | `tcp_port` lies inside the UDP range | `rtc.livekit.config.rtc.tcp_port 7881 lies inside rtc.livekit.config.rtc.port_range_start/end 7881-7890: LiveKit would bind the same number as its RTC TCP port and as a UDP media port; move the range or the TCP port` |
+| RTC host collision | `rtc.domain` equals a homeserver exposure host while `rtc.gateway.enabled` is true | `rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own` |
+| Removed JWT variable | `LIVEKIT_JWT_PORT` appears in `rtc.jwt.env` or `rtc.jwt.envRaw` | `LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example ":8080")` (`envRaw` has a variant naming only `rtc.jwt.envRaw`) |
+| RTC credential divergence | `rtc.native.envFromSecret` and `rtc.livekit.envFromSecret` differ | `rtc.native.envFromSecret ({...}) and rtc.livekit.envFromSecret ({...}) disagree: both RTC pods read one credential map, so set the same LIVEKIT_KEY/LIVEKIT_SECRET in both or in the one that is enabled` |
+| RTC credential map incomplete | the resolved map lacks `LIVEKIT_KEY` or `LIVEKIT_SECRET` while `rtc.enabled` is true | `rtc.livekit.envFromSecret needs LIVEKIT_KEY and LIVEKIT_SECRET when rtc.enabled is true: the LiveKit server and the homeserver read the same map (resolved credential map: {})`; native minting emits `rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET: set both in rtc.native.envFromSecret (or rtc.livekit.envFromSecret) so the init container can substitute them into [global.livekit] (resolved credential map: {})` |
+| JWT credential map differs | `rtc.jwt.envFromSecret` is set but differs from the resolved LiveKit map | `rtc.jwt.envFromSecret and rtc.livekit.envFromSecret must be the same mapping, but they differ ({...} vs {...}): both RTC pods read one LIVEKIT_KEY/LIVEKIT_SECRET, so set both to the same secret/key references` |
+| JWT key pair missing | `rtc.jwt.envFromSecret` is empty and neither `rtc.jwt.env` nor `envRaw` sets both keys | `rtc.jwt.envFromSecret is empty and rtc.jwt.env/rtc.jwt.envRaw do not set both LIVEKIT_KEY and LIVEKIT_SECRET: without the LiveKit key pair the JWT service cannot sign any token, so set rtc.jwt.envFromSecret to the same map as rtc.livekit.envFromSecret or set both variables in rtc.jwt.env` |
+| Reserved label | `extraLabels` or `podLabels` repeats a chart label | `extraLabels and podLabels must not set the reserved label "app.kubernetes.io/name" (value "other"): the chart renders it from the release, and a second key would duplicate it` |
+| Reserved annotation | `podAnnotations` (homeserver or LiveKit) sets a chart checksum | `podAnnotations must not set the reserved annotation "checksum/config" (value "forced"): the chart computes it to decide when the pod has to restart` (the LiveKit pod names `checksum/livekit-config`) |
+| Service transition, headless | the live Service is headless and the render no longer is | `service.type="NodePort"/service.clusterIP="None" cannot replace the live headless Service "ci-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by `kubectl -n <namespace> delete service <fullname>` |
+| Service transition, VIP | the live Service has a VIP and the render changes or removes it | `service.type="ClusterIP"/service.clusterIP="None" cannot replace the live Service "ci-tuwunel" (clusterIP "10.43.0.12"): a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by the delete command |
+| Backup path collision | `backup.path` is `/data`, `/tmp` or `/tmp/config` | `backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config` |
+| Backup path root | `backup.path` is `/` | `backup.path "/" would mount the container root; choose a directory on its own volume` |
+| Scheduled sidecar without backups | `backup.scheduled` with `backup.enabled: false` | `backup.scheduled needs backup.enabled: the sidecar mounts the crontab ConfigMap, which only the backups-enabled render creates` |
+| Extra mount collision | an `extraVolumeMounts` path collides with a chart mount, with `backup.path`, or repeats another entry | `extraVolumeMounts[0].mountPath "/data" collides with the chart-owned mount at that path`; `extraVolumeMounts[0].mountPath "/backups" collides with backup.path "/backups"`; `extraVolumeMounts[1].mountPath "/mnt/x" is also used by extraVolumeMounts[0]; every mountPath must be unique` |
+| Database path | `config.global.database_path` is outside `/data` and every extra mount | `config.global.database_path "/var/lib/db" must be under /data or under one of the extraVolumeMounts mount paths (/data); otherwise the database is not on a mounted volume and is lost with the container` |
+| Backup config conflict | an explicit `config.global.database_backup_path` differs from `backup.path` | `config.global.database_backup_path (/elsewhere) must equal backup.path (/backups): the chart mounts backup.path and the server writes backups there` |
+| Retention config conflict | an explicit `config.global.database_backups_to_keep` differs from `backup.keep` | `config.global.database_backups_to_keep (3) must equal backup.keep (7): the chart renders one retention value` |
+| Signal-config conflict | an explicit `config.global.admin_signal_execute` differs from `backup.command` | `config.global.admin_signal_execute ([server backup-database]) must equal backup.command (server backup-database): the sidecar's SIGUSR2 runs backup.command, and a different configured command would be overridden` |
+| PDB bounds, both | `minAvailable` and `maxUnavailable` are both set | `podDisruptionBudget.minAvailable (1) and podDisruptionBudget.maxUnavailable (0) are both set: set exactly one of the two bounds` |
+| PDB bounds, none | neither bound is set | `podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable are both empty: set exactly one of the two bounds` |
+| NetworkPolicy with hostNetwork | `networkPolicy.enabled` and RTC `hostNetwork` | `networkPolicy.enabled cannot govern rtc.livekit.networkMode=hostNetwork: a CNI NetworkPolicy does not apply to hostNetwork pods, so the policy would look effective while all host traffic stayed open; set rtc.livekit.networkMode=pod or disable networkPolicy.enabled` |
+| ServiceMonitor without RTC | `metrics.serviceMonitor.enabled` with `rtc.enabled: false` | `metrics.serviceMonitor.enabled is true but rtc.enabled is false: there is no LiveKit Service to scrape; enable rtc or disable metrics.serviceMonitor.enabled` |
+| PVC retention conflict | `pvcAnnotations` sets `helm.sh/resource-policy` to something other than `keep` while `retain` is true | `pvcAnnotations sets helm.sh/resource-policy to "delete" while persistence.data.retain is true; set persistence.data.retain=false or drop the annotation` (the backup claim names `backup.retain`) |
+| Gateway hostname cap | the rendered HTTPRoute hostname union exceeds 16 | `gateway renders 17 hostnames across its HTTPRoutes (delegate.ci.example, h01.ci.example, ...), more than the 16 the chart allows for one Gateway exposure: reduce gateway.hostnames` |
+| Narrowed apex, no delegation (Ingress) | `serverNameWellKnownOnly` with no delegated domain | `serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only host this Ingress serves, so narrowing it to /.well-known/matrix would leave every other path unroutable` |
+| Narrowed apex, no delegation (Gateway) | the same on the Gateway path | `serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only hostname the route serves, so narrowing it to /.well-known/matrix would leave every other path unroutable` |
+| Self-delegation narrowed | `serverNameWellKnownOnly` with `well_known.server == server_name` | `serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (ci.example), so that host carries both the discovery documents and the client API; drop the value to keep the catch-all rule, or delegate to a different host` |
+| Delegated-domain URL | `config.global.well_known.server` contains `://` | `config.global.well_known.server must be a bare host:port, not a URL: "https://delegated.ci.example" - it is written into config.toml and served as m.server, and the server refuses a URL at startup` |
+| Host field shape | a rendered host value is a URL, a wildcard where none is allowed, or not a DNS name | `server_name must be a bare hostname, not a URL: "https://matrix.ci.example"`; `server_name must not be a wildcard hostname: "*.ci.example"`; `server_name must be a DNS hostname (lowercase RFC 1123 labels, no IP literal and no trailing dot): "[2001:db8::5]:8448"`; `server_name must be a DNS hostname, not an IP address: "203.0.113.10"` |
+
+The host-shape messages substitute the label that produced the value, so the same four sentences
+appear with `ingress.extraHosts`, `gateway.hostnames`, `rtc.domain` or
+`config.global.well_known.server` in place of `server_name`.
+
+### Cron validation messages
+
+The values schema checks only that `backup.schedule` has five whitespace-separated fields. The
+template parser accepts `*`, numbers, comma lists, `a-b` ranges and `/step` on `*` or a range, checks
+each field's bounds and rejects reversed ranges and zero steps. It emits one of:
+
+```text
+backup.schedule must be a five-field cron expression, got 4 fields: "0 3 * *"
+backup.schedule has an empty <field> field: "<expression>"
+backup.schedule has an empty list item in the <field> field: "<expression>"
+backup.schedule has a malformed step in the <field> field ("<token>"): "<expression>"
+backup.schedule has a non-numeric step in the <field> field ("<token>"): "<expression>"
+backup.schedule has a zero step in the <field> field ("<token>"): "<expression>"
+backup.schedule uses a step on "<base>" in the <field> field; a step needs * or a range: "<expression>"
+backup.schedule has "<value>" out of range <low>-<high> in the <field> field: "<expression>"
+backup.schedule has a reversed range "<range>" in the <field> field: "<expression>"
+backup.schedule has a non-numeric token "<token>" in the <field> field: "<expression>"
+```
+
+Month and weekday names are not accepted - the chart documents numeric cron only. The concrete
+failure for the `banana apple pear plum kiwi` fixture is quoted in
+[Troubleshooting](./troubleshooting.md#rejected-at-render-time-template-guards).
+
+### CPU-limit messages
+
+`tuwunel.tokioThreads` fails the render rather than leave the server with no worker:
+
+```text
+resources.limits.cpu must be a positive CPU quantity such as "1500m" or "2": got "banana"
+resources.limits.cpu must be greater than zero: got "0"
+resources.limits.cpu must yield at least one worker thread: got "0.0001"
+```
+
+The last one is defensive: a positive quantity always rounds up to at least one, so only a value
+that parses but rounds to zero could reach it.
 
 Two notes on reachability: the TCP "port" branch only fires if you explicitly null `tcp_port`, because the chart's default `rtc.livekit.config` already carries `tcp_port: 7881` and the `50100`–`50200` range; and for the media routes the *mode* guard is the one you meet first — it fires in the default `hostNetwork` mode, which is what `ci/invalid-render/rtc-media-route-without-pod-mode.yaml` exists to prove — while the port and parentRefs branches of those two templates only become reachable once `networkMode: pod`.
 
@@ -213,8 +298,14 @@ Above the templates, `Chart.yaml` sets `kubeVersion: '>=1.31.0-0'`, so Helm refu
 | `extraEnv` entry without a value | `missing property 'value'` |
 | `resources.limits` nulled | `at '/resources': missing property 'limits'` |
 | `rtc.enabled` with an empty domain | `at '/rtc/domain': minLength: got 0, want 1` |
+| `service.port` below 1024 or above 65535 | `at '/service/port': 'oneOf' failed, none matched` |
+| `config.global.log` outside the enum | `at '/config/global/log': value must be one of 'trace', 'debug', 'info', 'warn', 'error'` |
+| `image.digest` in the wrong shape | `at '/image/digest': 'sha256:not-a-digest' does not match pattern '^sha256:[a-f0-9]{64}$'` |
+| More than 16 `gateway.hostnames` | `at '/gateway/hostnames': maxItems: got 17, want 16` |
+| A required block removed (`probes`, `backup`, `gateway`) | `at '': missing property 'probes'` (the same shape for `backup` and `gateway`) |
+| `server_name` empty | `at '/server_name': minLength: got 0, want 1` |
 
-Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`), `backup.keep` below 1, and a cron schedule that is not five fields are rejected the same way — the schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources` and `rtc` to be present, even when you only intend to disable them (`probes` is not in that list: nulling it passes the schema and then fails in the template instead). See [Configuring the server](./configuration.md) for the value-by-value view.
+Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`, `config.global.log`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup` and `gateway` to be present, even when you only intend to disable them — nulling any of those blocks fails here, before a template runs. See [Configuring the server](./configuration.md) for the value-by-value view.
 
 ## Reconciliation and rollouts
 
@@ -224,7 +315,13 @@ The configuration and the environment reach the server only at container start, 
 checksum/config: <64 hex chars><64 hex chars>
 ```
 
-It is the **concatenation of two `sha256sum`s** — the first 64 characters hash the rendered `configmap.yaml` template, the last 64 hash `printf "%v%v%v" .Values.env .Values.envRaw .Values.envFromSecret` — so the value is 128 hex characters, not a hash of a hash. Changing `config` moves the first half (and the pod rolls); changing `env`, `envRaw` or `envFromSecret` moves the second half.
+It is the **concatenation of two `sha256sum`s** — the first 64 characters hash the rendered `configmap.yaml` template, the last 64 hash `printf "%v%v%v" .Values.env .Values.envRaw .Values.envFromSecret` — so the value is 128 hex characters, not a hash of a hash. The ConfigMap template renders only its name and `data.config.toml` (it carries no metadata labels), so the first half covers **config data alone**: a chart-version bump does not move it. Changing `config` moves the first half (and the pod rolls); changing `env`, `envRaw` or `envFromSecret` moves the second half.
+
+A chart version bump by itself therefore does not recreate the homeserver pod: the pod template carries
+`tuwunel.podLabels` (no `helm.sh/chart`), and neither checksum hashes a chart label. Only an object's
+metadata labels move with the chart version, and changing those is not a pod-template change. This is
+intentional - the chart release metadata already says which chart produced the object, and a pod
+restart on every release is not an upgrade.
 
 `extraEnv` is the one gap in the annotation, not in the rollout: an `extraEnv`-only change leaves the annotation byte-identical (confirmed by rendering with and without an entry), but `extraEnv` still renders into `containers[].env`, so the pod template changes and the StatefulSet — no `updateStrategy`, so the default `RollingUpdate` at `replicas: 1` — recreates the pod anyway. Only the chart's own roll trigger misses the edit.
 
@@ -234,20 +331,24 @@ It is the **concatenation of two `sha256sum`s** — the first 64 characters hash
 | Deployment `<fullname>-livekit` (RTC) | `strategy.type: Recreate`, `replicas: 1` | Carries `checksum/livekit-config` because `livekit.yaml` only reaches the pod through its own init container; in `hostNetwork` mode its media ports are node ports, so there is no rolling path |
 | Deployment `<fullname>-jwt` (RTC) | Default strategy, `replicas: 1` | No checksum annotation: its derived environment lives inline in the pod template, so an env change already changes the template |
 
-> **Warning:** `podAnnotations` is rendered *after* `checksum/config`, so setting `podAnnotations["checksum/config"]` yourself produces a duplicate YAML key whose last occurrence wins — and the chart's roll trigger is silently replaced. Editing `config` then stops rolling the pod.
+> **Warning:** `podAnnotations` cannot carry a checksum key. The chart refuses a duplicate before the
+> template renders: `podAnnotations must not set the reserved annotation "checksum/config" (value "forced"): the chart computes it to decide when the pod has to restart` (the LiveKit pod names
+> `checksum/livekit-config`). Without the guard the later duplicate would win and silently replace the
+> roll trigger.
 
 `backup.scheduled: true` additionally sets `shareProcessNamespace: true` on the pod, because the crond sidecar signals the server by name (`pkill -USR2 -x tuwunel`) from the ConfigMap-provided crontab — and the sidecar itself runs as root with `SETGID`/`SETUID`/`KILL` added, since crond starts a spool file as the user that file is named after ([Backups and restore](./backups.md#the-scheduled-sidecar)).
 
-The test hook adds one Pod that plain `helm template` already shows: `<fullname>-test-connection`, a busybox container running `wget -q --spider http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/server_version` as UID/GID `65534`, annotated `helm.sh/hook: test` with `helm.sh/hook-delete-policy: before-hook-creation`. It is created only by `helm test` and deleted before the next hook creation, so its absence from a live cluster is expected ([Day-2 operations](./operations.md)).
+The test hook adds one Pod that plain `helm template` already shows: `<fullname>-test-connection`, a busybox container running `wget -q --spider http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/server_version` as UID/GID `65534`, annotated `helm.sh/hook: test` with `helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded`. It is created only by `helm test` and removed when the hook succeeds (and before the next creation), so its absence from a live cluster is expected ([Day-2 operations](./operations.md)). It reuses the homeserver's scheduling knobs - `imagePullSecrets`, `serviceAccountName`, `priorityClassName`, `nodeSelector`, `tolerations` and `affinity` - and its container is in the `restricted` shape.
 
 ### Selectors are a fixed label subset
 
 Every selector in the chart - `spec.selector.matchLabels` on the StatefulSet and the two RTC
 Deployments, and the `selector` of each Service - is rendered from `tuwunel.selectorLabels`
-(`app.kubernetes.io/name`, `app.kubernetes.io/instance`) plus the component of the resource. The
-metadata labels and the pod template labels keep the full `tuwunel.labels` set instead, so the pod
-template is always a superset of the selector that has to match it. Three labels are held out of the
-selectors on purpose:
+(`app.kubernetes.io/name`, `app.kubernetes.io/instance`) plus the component of the resource. The pod
+templates render `tuwunel.podLabels` instead of the full `tuwunel.labels` set: name, instance,
+managed-by and your `extraLabels`, with no `helm.sh/chart`. Object metadata still gets the full set,
+so the version lives where it belongs and never enters a pod template. Three labels are held out of
+the selectors on purpose:
 
 | Label | Why it stays out |
 | --- | --- |
@@ -273,7 +374,9 @@ Each row was checked against the rendered output of the CI scenarios and against
 | No CRDs and no `crds/` directory | `charts/tuwunel/` contains only `Chart.yaml`, `.helmignore`, `README.md`, `values.yaml`, `values.schema.json`, `ci/` and `templates/` |
 | No Gateway or GatewayClass | The Gateway API templates render only `HTTPRoute`, `TCPRoute` and `UDPRoute`; attaching to a Gateway you run is the contract ([Gateway API](./gateway-api.md)) |
 | No database bootstrap Job, no wait-for-database init container | The pod has exactly one init container (`config-processor`) and it never mounts the data volume; the server migrates itself on first start, which is what the startup probe budget covers |
-| No NetworkPolicy | No `NetworkPolicy` (and no PodDisruptionBudget, HPA, ServiceAccount/RBAC, ServiceMonitor or Job) appears in any of the fourteen scenario renders |
+| No RBAC | The chart can create a ServiceAccount (`serviceAccount.create`, token mount off) but no `Role`, `RoleBinding`, `ClusterRole` or `ClusterRoleBinding` |
+| No homeserver metrics | The only metrics object is the opt-in LiveKit ServiceMonitor; tuwunel exposes no supported Prometheus endpoint and the chart renders no PodMonitor for it |
+| No autoscaling | No HPA or VPA: upstream does not support horizontal scalability, and `replicas` is fixed at `1` on the StatefulSet and both RTC Deployments |
 | No high availability | `replicas` is hardcoded to `1` on the StatefulSet and both RTC Deployments; the release notes warn that scaling the StatefulSet risks quiet data corruption, and nothing in the chart stops two writers on one RocksDB directory |
 | No validation of the configuration *contents* | `config` is a free-form object; a nested mapping where upstream wants an array of tables — `config.global.identity_provider` written as a YAML mapping — passes `helm lint` and renders `[global.identity_provider]`, and stops the server at startup instead ([Troubleshooting](./troubleshooting.md), [Configuring the server](./configuration.md)) |
 
