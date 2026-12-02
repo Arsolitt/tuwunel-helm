@@ -44,3 +44,22 @@
 ### Wave 3 — in progress
 
 - Tasks: 07 (operations/internals/troubleshooting/backups/storage) and 08 (chart README, reference/security/development docs, AGENTS.md), run in parallel isolated worktrees.
+
+### Wave 3 — green — `c5ff8e2`
+
+- Tasks: 07 (operations/internals/troubleshooting/backups/storage), 08 (chart README, reference/security/development docs, AGENTS.md, root README L11 rows).
+- Scope extension: the spec's task 08 touches omitted the repository-root README, but its L11 text cites it and no task owned it; the orchestrator authorized only the release-track table rows, and the extension is in the commit.
+- Gate: PASS (lint, renders, 42 schema refusals, 41 template refusals, selector, rtc metrics, docs 302 headings, secret gate, script syntax).
+- Targeted: task 07 stale grep clean; task 08 stale grep shows only legitimate "ignored" wording; counts 22/9/42/41 in `docs/development.md` and AGENTS.md match the tree; every new fixture has exactly one registry row; the kubeconform ServiceMonitor exception is documented; the `actions/cache` pin and Renovate pin pairs are in the pin table; release Latest is semver-gated in README/development/AGENTS.
+- Orchestrator fix: `docs/development.md:82` still claimed every render-only fixture is schema-validated; corrected to name the one ServiceMonitor exception.
+- Preflights on the joined manifests: kubeconform 1.31.0 + 1.37.0 over defaults, all scenarios and all render-only fixtures except the ServiceMonitor fixture — PASS (`Skipped: 0`); Helm 3.22.1 lint and every positive fixture render — PASS.
+
+### Wave 4 — in progress
+
+- Task: 09 (read-only full static release-readiness matrix).
+
+### Wave 4 — green (read-only join) and post-join fix
+
+- Task 09 reports no required failure: Helm 4 lint + 31 positive renders; 42/42 schema refusals with named keys and no template error; 41/41 template refusals naming `# expect-error`; selector self-test 6 cases and the defaults + 31 fixture loop clean; docs 18 files/302 headings; secret gate 144 YAML clean; rtc-metrics-check; script syntax; release-flag cases; Renovate validator; kubeconform 1.31.0 + 1.37.0 on 31 targets × 2 with equal counts, `Skipped: 0`; Helm 3.22.1 lint, 31 positive renders and both refusal loops; runtime 22/22 fixtures; package with LICENSE/icon/icon field.
+- The join's own extra probe exposed a real contract gap: a hyphenated non-SemVer (`not-semver`) hit the prerelease branch and returned `--latest=false` instead of exit 2. Fixed in `hack/release-latest.sh` by validating the version with `semver-compare.py` before the prerelease guard. Re-tested: `2.3`/`abc`/`not-semver` exit 2; `2.3.0-rc.2` `--latest=false`; `2.1.5` backfill `--latest=false` with the warning; `2.2.4`/`2.3.0` `--latest`; no tags `--latest`.
+- CI-only gaps: the actual GitHub Actions run, cache hit/miss behavior, the kind gate (cannot create a classed LoadBalancer; the `loadBalancerClass` guard is upgrade-only), keyless signing/attestation, and the scheduled Trivy scan.
