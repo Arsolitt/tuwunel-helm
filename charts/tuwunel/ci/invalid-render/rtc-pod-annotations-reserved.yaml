@@ -1,0 +1,23 @@
+# MUST fail the render: checksum/livekit-config is the chart's own rollout
+# trigger, computed from the rendered LiveKit configuration. A user annotation
+# with that key either freezes the pod on an old configuration or restarts it on
+# every render, so the LiveKit Deployment refuses the duplicate.
+#
+# expect-error: checksum/livekit-config
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    podAnnotations:
+      checksum/livekit-config: forced
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET

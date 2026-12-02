@@ -1,0 +1,4 @@
+# MUST be rejected: the chart has no usable Matrix identity without a server
+# name. The placeholder default is gone, so an empty name - what a bare install
+# now carries - has to be refused by the schema's minLength.
+server_name: ""

@@ -1,0 +1,10 @@
+# MUST fail the render: config.global.database_path points outside /data and
+# outside every extraVolumeMounts mount path, so the database would land on the
+# read-only container layer and disappear with the container.
+#
+# expect-error: database_path
+server_name: matrix.ci.example
+
+config:
+  global:
+    database_path: /var/lib/db

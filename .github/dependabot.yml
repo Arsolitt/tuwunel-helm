@@ -1,6 +1,8 @@
 version: 2
 updates:
-  # Keeps the pinned action versions in .github/workflows/ci.yaml current.
+  # Keeps the pinned action commit SHAs in .github/workflows/*.yaml current.
+  # Renovate (.github/renovate.json) owns the image tags and tool versions;
+  # Dependabot is the only one that rewrites the `uses:` SHAs.
   - package-ecosystem: github-actions
     directory: /
     schedule:

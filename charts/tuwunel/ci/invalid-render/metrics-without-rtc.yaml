@@ -1,0 +1,10 @@
+# MUST fail the render (not the schema): the ServiceMonitor selects the LiveKit
+# Service, and rtc.enabled is false here, so enabling it would apply a monitor
+# with no endpoints. The ServiceMonitor template refuses the pair.
+#
+# expect-error: metrics.serviceMonitor.enabled
+server_name: matrix.ci.example
+
+metrics:
+  serviceMonitor:
+    enabled: true

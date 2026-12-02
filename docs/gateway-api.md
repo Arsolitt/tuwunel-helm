@@ -41,7 +41,9 @@ Five objects at most, one per purpose:
 | `<fullname>-livekit-udp`  | `UDPRoute`  | `rtc.enabled` and `rtc.livekit.gateway.udpRoute`       | LiveKit UDP media                                  |
 | `<fullname>-livekit-tcp`  | `TCPRoute`  | `rtc.enabled` and `rtc.livekit.gateway.tcpRoute`       | LiveKit TCP media                                  |
 
-The snippets below are objects quoted verbatim from `helm template` (a whitespace-only line inside the labels block is trimmed).
+The snippets below are objects quoted from `helm template`, with `helm.sh/chart` written as
+`tuwunel-<chart version>` so the examples do not pin a release (a whitespace-only line inside the
+labels block is trimmed).
 
 ### The homeserver route
 
@@ -54,7 +56,7 @@ metadata:
     app.kubernetes.io/name: tuwunel
     app.kubernetes.io/instance: tuwunel
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: tuwunel-2.0.2
+    helm.sh/chart: tuwunel-<chart version>
     app.kubernetes.io/component: tuwunel
 spec:
   parentRefs:
@@ -93,7 +95,7 @@ metadata:
     app.kubernetes.io/name: tuwunel
     app.kubernetes.io/instance: tuwunel
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: tuwunel-2.0.2
+    helm.sh/chart: tuwunel-<chart version>
     app.kubernetes.io/component: tuwunel
 spec:
   parentRefs:
@@ -128,7 +130,7 @@ Two ways back to a full apex on this path:
 - List the apex in `gateway.hostnames`. The catch-all route then carries it as well, so the apex serves everything again — including the admin surface and the RTC control paths, which the apex route alone does not cover.
 - Or route what you need from the object you attach at the apex root.
 
-> **Warning:** the split changed the rendered objects for existing Gateway API installs: the apex used to be one of the catch-all route's hostnames, and it is now a route of its own with the Matrix path set. An install that relied on the apex catch-all for paths outside that set has to list the apex in `gateway.hostnames`, or reach those paths on the delegated domain. A delegated domain equal to `server_name` is not special-cased: the two routes then share the host, and the catch-all route keeps serving everything outside the Matrix prefixes there.
+> **Warning:** the split changed the rendered objects for existing Gateway API installs: the apex used to be one of the catch-all route's hostnames, and it is now a route of its own with the Matrix path set. An install that relied on the apex catch-all for paths outside that set has to list the apex in `gateway.hostnames`, or reach those paths on the delegated domain. A delegated domain equal to `server_name` is a self-delegation and remains legal on its own: the two routes then share the host, and the catch-all route keeps serving everything outside the Matrix prefixes there. It is refused when `serverNameWellKnownOnly: true` is also set while the apex is rendered — the catch-all would keep `/_matrix` reachable on the only host, so the narrowing would be a silent no-op. The Ingress applies the same rule to the same values.
 
 ### The RTC route
 
@@ -143,7 +145,7 @@ metadata:
     app.kubernetes.io/name: tuwunel
     app.kubernetes.io/instance: tuwunel
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: tuwunel-2.0.2
+    helm.sh/chart: tuwunel-<chart version>
     app.kubernetes.io/component: rtc-ingress
 spec:
   parentRefs:
@@ -182,6 +184,20 @@ spec:
 
 Without `rtc.native.enabled` the routing table is the RTC Ingress one reproduced on a route: the five JWT prefixes go to `<fullname>-jwt` on port 8080, everything else to `<fullname>-livekit` on `rtc.livekit.config.port` (7880 by default). With native minting the JWT rule and its `<fullname>-jwt` backend are not rendered, so the route carries only the `/` rule. The JWT port is hardcoded in the template, not derived from a value — if that Service's port ever changes, the route keeps pointing at 8080 and the Gateway controller reports `ResolvedRefs=False` instead of the chart failing. See [Matrix RTC with LiveKit](./rtc.md) for the JWT and LiveKit deployment behind these routes.
 
+`rtc.domain` may not be a hostname the homeserver routes actually carry. Both are attached to the
+same Gateway listeners, and a hostname claimed by two routes would leave the controller to pick one
+path set for it, so the render refuses the collision — after normalising both sides, so a port cannot
+hide it:
+
+```text
+Error: execution error at (tuwunel/templates/rtc/httproute.yaml:34:4): rtc.domain "matrix.example.com" collides with the homeserver exposure host server_name (matrix.example.com): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own
+```
+
+The check covers only hosts the homeserver routes render: `server_name` when `includeServerName`
+emits it, the delegated domain when set, and every `gateway.hostnames` entry. An excluded
+`server_name` reaches no hostname and is not compared, so an IP literal (legal as a Matrix name,
+not a DNS host) does not collide. A dedicated name such as `rtc.example.com` is what it expects.
+
 ## Required CRDs and versions
 
 The chart installs no CRDs. Your cluster must provide the `gateway.networking.k8s.io` kinds you use:
@@ -190,10 +206,18 @@ The chart installs no CRDs. Your cluster must provide the `gateway.networking.k8
 | ----------- | --------------------------------------------------------- | ----------------------------- |
 | `Gateway`   | Gateway API v1.0                                          | the parent the routes attach to (yours, not the chart's) |
 | `HTTPRoute` | Gateway API v1.0                                          | the homeserver and RTC routes |
-| `UDPRoute`  | Gateway API v1.6 — absent from some vendor bundles        | LiveKit UDP media             |
-| `TCPRoute`  | Gateway API v1.6 — absent from some vendor bundles        | LiveKit TCP media             |
+| `UDPRoute`  | Gateway API v1.6 — `v1alpha2` in older bundles             | LiveKit UDP media             |
+| `TCPRoute`  | Gateway API v1.6 — `v1alpha2` in older bundles             | LiveKit TCP media             |
 
-A cluster running an older bundle loses only the media routes: the `HTTPRoute`s are unaffected. If a kind is missing entirely, the API server rejects that object at install/upgrade time, and nothing in the chart catches it first: the route templates do not gate on `Capabilities`, so they cannot tell whether a route kind exists in the cluster. Rendering does consult cluster API versions elsewhere — the Ingress template picks its `apiVersion` from `.Capabilities.APIVersions.Has "networking.k8s.io/v1"`, and on install/upgrade Helm fills those capabilities from the target cluster (`helm template` uses its built-in defaults unless `--api-versions` says otherwise). The route templates have no such gate: they render the kinds you enable, and the API server is what refuses them.
+A cluster running an older bundle can still use the media routes. The `UDPRoute` and `TCPRoute`
+templates render `gateway.networking.k8s.io/v1` when the cluster serves that version, and fall back
+to `gateway.networking.k8s.io/v1alpha2` when only the older version is served; the two HTTPRoute
+templates are always `v1` and are unaffected. The choice is made from `.Capabilities.APIVersions`,
+which Helm fills from the target cluster on install/upgrade — `helm template` uses its built-in
+defaults unless `--api-versions` says otherwise, so a dry run can differ from the install on an old
+bundle. If neither version of a kind exists, the API server rejects that object at install/upgrade
+time, and nothing in the chart can create a CRD. The fallback object has the same shape as the `v1`
+one; whether it carries media still depends on the controller's data plane (below).
 
 What CI does check, on every run:
 
@@ -229,11 +253,36 @@ Unknown members are allowed here — the field set belongs to Gateway API, not t
 
 Hostnames are derived from three sources, in this order, then deduplicated:
 
-1. `server_name` — added unless `includeServerName: false` excludes it, which leaves the identity where it is and drops only the route hostname. With a delegated domain it does not stay here: the apex moves to `<fullname>-server-name` (below), which is why this route's list then holds the delegated domain and `gateway.hostnames` alone.
+1. `server_name` — added unless `includeServerName: false` excludes it, which leaves the identity where it is and drops only the route hostname. Excluded, the value reaches no host field and is not validated as one, so a legal Matrix name that is not a DNS hostname (an IP literal, for example) renders without blocking the release. With a delegated domain it does not stay here: the apex moves to `<fullname>-server-name` (below), which is why this route's list then holds the delegated domain and `gateway.hostnames` alone.
 2. the delegated domain from `config.global.well_known.server`, with any `:port` stripped (the [federation delegation](./federation.md) rule the Ingress already follows). Setting only `config.global.well_known.client` adds nothing to the route.
 3. every entry of `gateway.hostnames`.
 
 So `server_name: example.com` plus `config.global.well_known.server: matrix.example.com:8448` plus `gateway.hostnames: [alt.example.com]` renders `[matrix.example.com, alt.example.com]` on this route and `[example.com]` on the apex route; without the delegated domain the same install renders `[example.com, alt.example.com]` here and no second route. Listing the apex in `gateway.hostnames` puts it back on this route as well, catch-all included — see [The apex route](#the-apex-route) for what that restores.
+
+Every hostname is normalised by the same `tuwunel.host` helper the Ingress uses: a trailing `:port`
+is stripped, the value is lowercased, and it must be an RFC 1123 DNS name — no scheme, no IP literal,
+no trailing dot, labels of at most 63 characters. The rendered `hostnames` entry is quoted, so a name
+YAML would otherwise reinterpret stays a string. A value that is not a hostname fails the render
+instead of being guessed at:
+
+```text
+Error: execution error at (tuwunel/templates/gateway/httproute.yaml:36:73): gateway.hostnames must be a bare hostname, not a URL: "https://alt.example.com"
+```
+
+`gateway.hostnames` is the only hostname source that accepts a wildcard: those entries are aliases
+the operator points at the same listeners, so `*.example.com` is valid there. `server_name`, the
+delegated domain and `rtc.domain` carry the Matrix identity or a service endpoint and must be
+concrete names; a wildcard in any of them fails the render (`server_name must not be a wildcard
+hostname: "*.example.com"`).
+
+The schema caps `gateway.hostnames` at 16 entries, and the template enforces the same limit on the
+union the homeserver routes actually render — `server_name`, the delegated domain and the extra
+hostnames, deduplicated. More than 16 across `<fullname>` and `<fullname>-server-name` is refused
+rather than split silently:
+
+```text
+Error: execution error at (tuwunel/templates/gateway/httproute.yaml:50:4): gateway renders 17 hostnames across its HTTPRoutes (example.com, …), more than the 16 the chart allows for one Gateway exposure: reduce gateway.hostnames
+```
 
 > **Note:** `includeServerName: false` has to leave another hostname behind. An `HTTPRoute` with an empty `hostnames` list does not match *no* hostname — Gateway API matches such a route for every hostname its listener serves — so the chart refuses the render instead of publishing a route that answers for hosts it was never meant to carry: `includeServerName=false leaves the HTTPRoute without a hostname: server_name is its only hostname unless the delegated domain (config.global.well_known.server) or gateway.hostnames supplies one; a route with an empty hostnames list matches every hostname its listener serves`. A delegated domain that equals `server_name` still counts, because it is rendered from its own value rather than from the identity.
 
@@ -256,7 +305,7 @@ metadata:
     app.kubernetes.io/name: tuwunel
     app.kubernetes.io/instance: tuwunel
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: tuwunel-2.0.2
+    helm.sh/chart: tuwunel-<chart version>
     app.kubernetes.io/component: rtc-livekit
 spec:
   parentRefs:
@@ -277,7 +326,7 @@ metadata:
     app.kubernetes.io/name: tuwunel
     app.kubernetes.io/instance: tuwunel
     app.kubernetes.io/managed-by: Helm
-    helm.sh/chart: tuwunel-2.0.2
+    helm.sh/chart: tuwunel-<chart version>
     app.kubernetes.io/component: rtc-livekit
 spec:
   parentRefs:
@@ -296,7 +345,7 @@ spec:
 | `rtc.livekit.gateway.parentRefs`  | Gateways the media routes attach to                       | `[]`    |
 | `rtc.livekit.gateway.annotations` | Annotations for both media routes                         | `{}`    |
 
-Both values need four things before they render: `rtc.enabled`, `rtc.livekit.networkMode: pod`, the port value being set, and `parentRefs`. The ports are the ones the LiveKit Service exposes in `pod` mode — `rtc.livekit.config.rtc.udp_port` (a single port, never a range; a range fails the render) and `rtc.livekit.config.rtc.tcp_port` (7881 by default). Both are keys of the `rtc` section in the `livekit.yaml` the chart renders from `rtc.livekit.config`. See [Matrix RTC with LiveKit](./rtc.md) and the chart README's [Network Modes](../charts/tuwunel/README.md#network-modes).
+Both values need four things before they render: `rtc.enabled`, `rtc.livekit.networkMode: pod`, the port value being set, and `parentRefs`. The ports are the ones the LiveKit Service exposes in `pod` mode — `rtc.livekit.config.rtc.udp_port` (a single port, never a range; a range fails the render) and `rtc.livekit.config.rtc.tcp_port` (7881 by default). Both are keys of the `rtc` section in the `livekit.yaml` the chart renders from `rtc.livekit.config`. The snippets above show the `v1` form; on a cluster whose Gateway bundle serves only `v1alpha2`, the same objects render with that `apiVersion` (see [Required CRDs and versions](#required-crds-and-versions)). See [Matrix RTC with LiveKit](./rtc.md) and the chart README's [Network Modes](../charts/tuwunel/README.md#network-modes).
 
 The default `networkMode` is `hostNetwork`, and the chart refuses the combination:
 
@@ -435,7 +484,7 @@ The two describe the same host differently, so do not compare their manifests 1:
 | `serverNameWellKnownOnly: true` | the apex rule keeps only the `/.well-known/matrix` path; the TLS host list and the catch-all rules are unchanged | the apex route keeps only the `/.well-known/matrix` path; the homeserver route is unchanged |
 | Delegated host            | its own `/` path set                                                                      | the catch-all rule on `<fullname>`, hostname in its `hostnames` |
 | Extra hostnames           | `ingress.extraHosts`                                                                      | `gateway.hostnames`                                  |
-| `includeServerName: false` | drops the `server_name` rule and its TLS host, so the apex `/.well-known/matrix`, `/_matrix` and `/_tuwunel` paths go with them | drops the `server_name` hostname and the apex route with it; refused when that would leave the homeserver route's list empty, since an empty list matches every hostname the listener serves |
+| `includeServerName: false` | drops the `server_name` rule and its TLS host, so the apex `/.well-known/matrix`, `/_matrix` and `/_tuwunel` paths go with them; the value is no longer validated as a host | drops the `server_name` hostname and the apex route with it; refused when that would leave the homeserver route's list empty, since an empty list matches every hostname the listener serves |
 | TLS                       | chart-managed: `ingress.tls`, `ingress.tlsSecretName`                                     | the Gateway listener owns TLS and hostname binding   |
 | Class/controller          | `ingress.class` + an IngressClass                                                         | `parentRefs` + a Gateway your controller serves      |
 

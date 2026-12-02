@@ -1,0 +1,19 @@
+# MUST fail the render (not the schema): the schema bounds each port on its own,
+# so nothing there stops rtc.livekit.config.port and
+# rtc.livekit.config.rtc.tcp_port from naming the same number. The LiveKit
+# Service would then carry two TCP entries (http and rtc-tcp) with the same port
+# number, and the API server rejects the whole release. The Service template
+# refuses the pair and names both keys.
+#
+# expect-error: rtc.livekit.config.port
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  livekit:
+    config:
+      port: 7881
+      rtc:
+        tcp_port: 7881

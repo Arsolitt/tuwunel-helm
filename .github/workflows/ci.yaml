@@ -1,30 +1,46 @@
 # Single pipeline for the chart: quality gate on every change, release on a tag.
 #
-# Job ids are the status-check contexts (`lint`, `schema`, `runtime`,
-# `release-tag`, `release`); the first three are meant to be required on pull
-# requests. There is deliberately no `paths:` filter on `pull_request` - a job
-# skipped by a path filter never reports a status, so requiring it would block
-# every merge that does not touch those paths.
+# Job ids are the status-check contexts (`lint`, `lint-helm3`, `schema`,
+# `runtime`, `kind`, `release-tag`, `release`); the first five are meant to be
+# required on pull requests. There is deliberately no `paths:` filter on
+# `pull_request` - a job skipped by a path filter never reports a status, so
+# requiring it would block every merge that does not touch those paths.
 #
-#   lint         renders the chart defaults and every ci/*-values.yaml fixture and
-#                validates each render against the Kubernetes schemas, plus the
-#                Gateway API kinds the chart can render (kubeconform ships none
-#                of that group's schemas; they come from a pinned catalog commit).
+#   lint         renders the chart defaults and every ci/*-values.yaml scenario
+#                plus every ci/render-only/*.yaml fixture, and validates each
+#                render against the Kubernetes schemas (except the ServiceMonitor
+#                fixture, which has no public schema), plus the Gateway API
+#                kinds the chart can render (kubeconform ships none of that
+#                group's schemas; they come from a pinned catalog commit). It
+#                also gates documentation links/anchors/values snippets and
+#                asserts the packaged chart ships LICENSE and icon.svg.
+#   lint-helm3   repeats the lint, scenario-render and invalid-fixture loops on
+#                Helm 3.22.1, the oldest supported minor line. The job id is a
+#                status context; the runtime and kubeconform gates stay on Helm
+#                4 (the release job packages with the pinned Helm 4).
 #   schema       proves ci/invalid/*.yaml is refused by values.schema.json and
 #                ci/invalid-render/*.yaml is refused by the template that owns
 #                the cross-value rule, so neither guardrail can be dropped
 #                silently.
-#   runtime      starts the real image on every fixture (see hack/runtime-check.sh).
+#   runtime      starts the real image on every ci/*-values.yaml scenario (see
+#                hack/runtime-check.sh); ci/render-only/ is rendered only.
+#   kind         installs the previous release into a kind cluster, upgrades it
+#                to the current tree, proves the headless -> NodePort guard
+#                refuses the Service transition, and installs a fresh NodePort
+#                release (see hack/kind-check.sh). Its fixtures disable
+#                persistence: kind ships no default StorageClass.
 #
-# Those three run on pull requests, on pushes to main and on release tags: a tag
+# Those five run on pull requests, on pushes to main and on release tags: a tag
 # is released by the same gates the branch is held to.
 #
 #   release-tag  runs on a `v<version>` tag: the version is either
 #                `<major>.<minor>.<patch>` (the stable track) or
 #                `<major>.<minor>.<patch>-rc.<n>` (the release candidate track),
 #                the CHANGELOG.md section the release body comes from has to
-#                exist, and the tagged commit has to be on main. It fails in
-#                seconds, before the ~25-minute runtime gate starts.
+#                exist, and the tagged commit has to be on main. The gates
+#                above depend on it (`needs`), so it fails in seconds and their
+#                runtimes never start; on pull requests and main pushes it is
+#                skipped and the gates run.
 #   release      runs on a tag, after those gates: the chart is packaged with the
 #                tag's version stamped into it (`helm package --version`), the
 #                release and the gh-pages index entry are published under the
@@ -32,13 +48,18 @@
 #                tag version's `## [<version>]` CHANGELOG.md section (a
 #                candidate uses the section of the version it is a candidate of
 #                and is flagged pre-release), and main then records the version
-#                in Chart.yaml. The packaged chart is also pushed to GHCR as an
-#                OCI artifact (`packages: write`, `oci://ghcr.io/<owner>/charts`).
+#                in Chart.yaml. The package is signed keylessly (Sigstore, via
+#                the workflow's OIDC identity) and its build provenance is
+#                attested; the signature bundle is uploaded next to the `.tgz`
+#                as a release asset, and the digest-pinned OCI artifact in GHCR
+#                is signed too (`packages: write`, `oci://ghcr.io/<owner>/charts`).
 #
-# Tool pins live in `env:` below; Dependabot keeps the actions themselves fresh.
+# Tool pins live in `env:` below; Dependabot keeps the action SHAs fresh, while
+# Renovate (.github/renovate.json) watches the image tags and tool versions.
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -56,6 +77,14 @@ concurrency:
 env:
   # One pin per tool, no `@latest` anywhere; Dependabot bumps the actions below.
   HELM_VERSION: 4.3.0
+  # Oldest supported Helm line, exercised by the `lint-helm3` job. The chart
+  # supports Helm 3.22.1 and newer; the runtime and kubeconform gates stay on
+  # the pinned Helm 4.
+  HELM3_VERSION: 3.22.1
+  # The `kind` job installs these with the kind action; the chart supports
+  # Kubernetes 1.31+, and kind v0.33.0's default node image is newer than that.
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.37.1
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   # JSON schemas for the Gateway API kinds the chart can render. kubeconform has
@@ -66,21 +95,41 @@ env:
   UDPROUTE_SCHEMA_SHA256: d624dc44db2eb4dfedcd02a137b7dd1ceabd11d9670335a90727b340b667e5d9
   TCPROUTE_SCHEMA_SHA256: 91b0188d2b7b0552c462e1fc7dd531b735013e8762d725fdc1e42e49e4bf4418
   CHART_RELEASER_VERSION: v1.8.1
+  # Kubernetes JSON schemas are pinned by commit and checksum: kubeconform's
+  # `default` schema location follows that repository's mutable master branch,
+  # so the gate would silently move under us. The archive is checksum-verified
+  # before use; only the two pinned versions' directories are extracted.
+  KUBERNETES_SCHEMA_COMMIT: e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
+  KUBERNETES_SCHEMA_SHA256: 37999226422dc35c96c862ebdd2690bb66eb998eb0a6be4a586dc019574eca0b
   # Oldest and newest Kubernetes releases the rendered manifests are checked
-  # against. kubeconform fetches these schemas from yannh/kubernetes-json-schema.
+  # against; both versions have to exist in the pinned schema commit.
   KUBERNETES_VERSIONS: 1.31.0 1.37.0
   CHART_DIR: charts/tuwunel
 
 jobs:
   lint:
     name: Lint and validate manifests
+    # Wait for the cheap tag gate first: a malformed tag fails `release-tag` in
+    # seconds, and this render gate never starts. On PR/main pushes
+    # `release-tag` is skipped, and `always()` plus the `skipped` arm lets the
+    # gate run as before.
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A Kubernetes Secret is valid YAML, so every manifest gate would render
+      # and validate it while its `stringData` sits in clear text in the
+      # repository. The scan covers tracked files only; an ignored file such as
+      # `.tmp/*.sops.yaml` needs the user's encryption action, not this gate.
+      - name: Reject plaintext Secrets
+        run: python3 hack/check-secrets.py
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -92,6 +141,34 @@ jobs:
           sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
           helm version --short
           kubeconform -v
+
+      # Documentation rot is invisible to every manifest gate: a relative link
+      # to a renamed page, an anchor on a renamed heading, and a values example
+      # the schema/templates no longer accept all render as text. The script
+      # renders every `server_name:` YAML snippet through the chart, so a stale
+      # example fails here. External http(s) links are skipped on purpose.
+      - name: Documentation links, anchors and values snippets
+        run: python3 hack/docs-check.py
+
+      # An empty glob is a check that validates nothing. The scenario and
+      # render-only inventories are asserted once here; every loop below also
+      # uses nullglob so a missing category can never be read as a literal
+      # filename.
+      - name: Fixture inventory
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          if [ "${#scenarios[@]}" -eq 0 ]; then
+            echo "::error::no scenarios under $CHART_DIR/ci/ - this job would validate nothing"
+            exit 1
+          fi
+          if [ "${#render_only[@]}" -eq 0 ]; then
+            echo "::error::no fixtures under $CHART_DIR/ci/render-only/ - this job would validate nothing"
+            exit 1
+          fi
+          echo "::notice::${#scenarios[@]} scenario(s) and ${#render_only[@]} render-only fixture(s)"
 
       # kubeconform carries no schema for gateway.networking.k8s.io and -strict
       # turns a missing schema into a failure, so the kinds this chart can render
@@ -112,13 +189,52 @@ jobs:
             echo "${want}  $RUNNER_TEMP/gateway-api/${name}_v1.json" | sha256sum -c -
           done
 
+      # The archive is ~288 MB and rarely changes, so it is cached under both
+      # its pinned commit and checksum: a key change invalidates the entry, and
+      # a restore only saves the download - the checksum still runs below.
+      - name: Cache the pinned Kubernetes schema archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/kubernetes-json-schema.tar.gz
+          key: kubernetes-json-schema-${{ env.KUBERNETES_SCHEMA_COMMIT }}-${{ env.KUBERNETES_SCHEMA_SHA256 }}
+
+      # The archive holds every Kubernetes version and is large, so only the
+      # directories kubeconform resolves are extracted; the checksum covers the
+      # whole download.
+      - name: Fetch pinned Kubernetes schemas
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/kubernetes-json-schema.tar.gz"
+          if [ ! -f "$archive" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+              "https://github.com/yannh/kubernetes-json-schema/archive/${KUBERNETES_SCHEMA_COMMIT}.tar.gz"
+          fi
+          echo "${KUBERNETES_SCHEMA_SHA256}  ${archive}" | sha256sum -c -
+          dest="$RUNNER_TEMP/kubernetes-json-schema"
+          mkdir -p "$dest"
+          members=()
+          for k8s in $KUBERNETES_VERSIONS; do
+            members+=("*/v${k8s}-standalone-strict/*")
+          done
+          tar -xzf "$archive" -C "$dest" --wildcards "${members[@]}"
+          for k8s in $KUBERNETES_VERSIONS; do
+            dir="$dest/kubernetes-json-schema-${KUBERNETES_SCHEMA_COMMIT}/v${k8s}-standalone-strict"
+            if [ ! -d "$dir" ]; then
+              echo "::error::the pinned schema archive has no v${k8s}-standalone-strict directory"
+              exit 1
+            fi
+          done
+
       # values.schema.json is applied by every helm command, so lint failures
       # here cover both template shape and chart-level value validation.
       - name: helm lint
         run: |
           set -euo pipefail
-          helm lint --strict "$CHART_DIR"
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          shopt -s nullglob
+          # server_name is required, so every render of the chart defaults
+          # carries an explicit test value; the fixtures below set their own.
+          helm lint --strict "$CHART_DIR" --set server_name=matrix.ci.example
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             echo "::group::helm lint --strict -f $values"
             helm lint --strict "$CHART_DIR" -f "$values"
             echo "::endgroup::"
@@ -127,6 +243,7 @@ jobs:
       - name: Render and check against Kubernetes schemas
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-manifests.yaml"
           validate() {
             local label="$1"
@@ -143,7 +260,7 @@ jobs:
                 exit 1
               fi
               summary=$(kubeconform -strict -summary -kubernetes-version "$k8s" \
-                -schema-location default \
+                -schema-location "$RUNNER_TEMP/kubernetes-json-schema/kubernetes-json-schema-${KUBERNETES_SCHEMA_COMMIT}/{{.NormalizedKubernetesVersion}}-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json" \
                 -schema-location "$RUNNER_TEMP/gateway-api/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
                 "$manifest")
               echo "$summary"
@@ -165,10 +282,30 @@ jobs:
           # users get: the release job packages the tagged tree as-is, so
           # validating only the fixtures would leave the published
           # configuration unchecked.
-          validate "default values"
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          validate "default values" --set server_name=matrix.ci.example
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
+            # rtc-metrics-values.yaml renders a monitoring.coreos.com/v1
+            # ServiceMonitor. kubeconform has no schema for that group, so
+            # -strict would report it as skipped and the `Skipped: 0` assertion
+            # below would fail the job. The fixture is still rendered, linted
+            # and asserted by hack/rtc-metrics-check.py; only the schema pass
+            # is skipped. Any other new CRD kind still fails the assertion.
+            case "$(basename "$values")" in
+              rtc-metrics-values.yaml)
+                echo "::notice::kubeconform has no ServiceMonitor schema; $(basename "$values") is covered by hack/rtc-metrics-check.py"
+                continue
+                ;;
+            esac
             validate "$(basename "$values")" -f "$values"
           done
+
+      # kubeconform only proves the ServiceMonitor has the right shape; it
+      # cannot see whether the port it names exists on the Service or whether
+      # LiveKit actually listens on it. This asserts the rendered contract:
+      # prometheus.port in livekit.yaml, the named metrics container/Service
+      # port, and the ServiceMonitor's scrape target all agree.
+      - name: Verify the LiveKit metrics path
+        run: python3 hack/rtc-metrics-check.py
 
       # kubeconform cannot see this defect: `service.type: LoadBalancer` and the
       # default `clusterIP: None` are each schema-valid, and only the
@@ -182,7 +319,7 @@ jobs:
           set -euo pipefail
           headless="${RUNNER_TEMP}/tuwunel-service-headless.yaml"
           balancer="${RUNNER_TEMP}/tuwunel-service-loadbalancer.yaml"
-          helm template ci "$CHART_DIR" > "$headless"
+          helm template ci "$CHART_DIR" --set server_name=matrix.ci.example > "$headless"
           helm template ci "$CHART_DIR" -f "$CHART_DIR/ci/service-loadbalancer-values.yaml" > "$balancer"
           if ! grep -q '^  clusterIP: "None"$' "$headless"; then
             echo "::error::the default render lost the headless clusterIP the StatefulSet needs"
@@ -207,6 +344,7 @@ jobs:
       - name: Rendered host lists carry no empty entries
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-hosts.yaml"
           check() {
             local label="$1"
@@ -248,8 +386,8 @@ jobs:
               sys.exit(1)
           PY
           }
-          check "default values"
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          check "default values" --set server_name=matrix.ci.example
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             check "$(basename "$values")" -f "$values"
           done
           echo "no empty hosts in any render"
@@ -511,6 +649,7 @@ jobs:
       - name: Selectors are immutable and select their own pods
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-selectors.yaml"
           check() {
             local label="$1"
@@ -518,20 +657,157 @@ jobs:
             helm template ci "$CHART_DIR" "$@" > "$manifest"
             python3 hack/selector-check.py "$manifest" "$label"
           }
-          check "default values"
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          check "default values" --set server_name=matrix.ci.example
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             check "$(basename "$values")" -f "$values"
           done
 
-  schema:
-    name: Value schema guardrails
+      # The manifest gates check the tree; this checks what a consumer actually
+      # installs. The chart ships its own LICENSE and icon, and neither is
+      # visible to a render, so the tarball is read back member by member.
+      - name: Packaged chart ships the license and icon
+        run: |
+          set -euo pipefail
+          chart_name=$(awk '/^name:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          version=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml" | tr -d '"')
+          rm -rf "$RUNNER_TEMP/chart-package"
+          mkdir -p "$RUNNER_TEMP/chart-package"
+          helm package "$CHART_DIR" --destination "$RUNNER_TEMP/chart-package" > /dev/null
+          package="$RUNNER_TEMP/chart-package/${chart_name}-${version}.tgz"
+          if [ ! -f "$package" ]; then
+            echo "::error::helm package produced no ${chart_name}-${version}.tgz"
+            exit 1
+          fi
+          members=$(tar -tzf "$package")
+          for path in "${chart_name}/LICENSE" "${chart_name}/icon.svg"; do
+            if ! grep -qxF "$path" <<<"$members"; then
+              echo "::error::the packaged chart is missing ${path}"
+              exit 1
+            fi
+          done
+          if ! tar -xzOf "$package" "${chart_name}/Chart.yaml" | grep -qE '^icon: [^"[:space:]]'; then
+            echo "::error::the packaged Chart.yaml has an empty icon: field"
+            exit 1
+          fi
+          echo "packaged chart carries LICENSE, icon.svg and a non-empty icon field"
+
+      - name: Summarize the lint gate
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          invalid=("$CHART_DIR"/ci/invalid/*.yaml)
+          invalid_render=("$CHART_DIR"/ci/invalid-render/*.yaml)
+          {
+            echo "### Lint gate"
+            echo ""
+            echo "- scenario fixtures: ${#scenarios[@]} (rendered and schema-validated)"
+            echo "- render-only fixtures: ${#render_only[@]} (rendered; schema-validated except the ServiceMonitor fixture, never started)"
+            echo "- invalid fixtures: ${#invalid[@]} (must be refused by values.schema.json)"
+            echo "- invalid-render fixtures: ${#invalid_render[@]} (must be refused by a template)"
+            echo "- Helm 3.22.1 compatibility is the \`lint-helm3\` job"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Helm 3 is still a supported install path, and its renderer is not Helm 4:
+  # whitespace and a few template functions differ, and a chart that only lints
+  # on 4 can ship a 3-incompatible release. The job repeats the render/invalid
+  # loops on the oldest supported line; it deliberately does not repeat
+  # kubeconform or the runtime gate (those run on the pinned Helm 4).
+  lint-helm3:
+    name: Helm 3 compatibility
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Helm 3
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM3_VERSION }}
+
+      - name: helm lint on Helm 3
+        run: |
+          set -euo pipefail
+          helm version --short
+          helm lint --strict "$CHART_DIR" --set server_name=matrix.ci.example
+
+      - name: Every scenario and render-only fixture renders on Helm 3
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          if [ "${#scenarios[@]}" -eq 0 ] || [ "${#render_only[@]}" -eq 0 ]; then
+            echo "::error::no scenario or render-only fixtures - this check would render nothing"
+            exit 1
+          fi
+          for values in "${scenarios[@]}" "${render_only[@]}"; do
+            helm template ci "$CHART_DIR" -f "$values" > /dev/null
+            echo "rendered on Helm 3: $values"
+          done
+
+      # The two guardrails are Helm-version-independent behaviour: the schema
+      # refuses the invalid fixtures and the templates refuse the cross-value
+      # ones with a message naming the value. Both are asserted here so a Helm
+      # 3 user gets the same refusals, not a render that only Helm 4 rejects.
+      - name: Helm 3 refuses every invalid fixture at the right layer
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          invalid=("$CHART_DIR"/ci/invalid/*.yaml)
+          invalid_render=("$CHART_DIR"/ci/invalid-render/*.yaml)
+          if [ "${#invalid[@]}" -eq 0 ] || [ "${#invalid_render[@]}" -eq 0 ]; then
+            echo "::error::no invalid or invalid-render fixtures - this check would validate nothing"
+            exit 1
+          fi
+          status=0
+          for values in "${invalid[@]}"; do
+            if out=$(helm template ci "$CHART_DIR" -f "$values" 2>&1); then
+              echo "::error file=$values::$values was accepted on Helm 3, but values.schema.json has to refuse it"
+              status=1
+            elif ! grep -qi schema <<<"$out"; then
+              echo "::error file=$values::$values was refused on Helm 3 for a non-schema reason:"
+              echo "$out"
+              status=1
+            fi
+          done
+          for values in "${invalid_render[@]}"; do
+            expected=$(sed -n 's/^# expect-error: //p' "$values")
+            if [ -z "$expected" ]; then
+              echo "::error file=$values::$values has no '# expect-error:' line"
+              status=1
+              continue
+            fi
+            if out=$(helm template ci "$CHART_DIR" -f "$values" 2>&1); then
+              echo "::error file=$values::$values rendered on Helm 3, but a template has to refuse it ($expected)"
+              status=1
+            elif grep -qi schema <<<"$out"; then
+              echo "::error file=$values::$values was refused by the schema on Helm 3, not the owning template ($expected)"
+              status=1
+            elif ! grep -qF "$expected" <<<"$out"; then
+              echo "::error file=$values::$values was refused on Helm 3 without naming '$expected':"
+              echo "$out"
+              status=1
+            fi
+          done
+          exit $status
+
+  schema:
+    name: Value schema guardrails
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -628,14 +904,16 @@ jobs:
   # name that only exists in the chart's own assumptions fails here.
   runtime:
     name: Runtime smoke test against the real image
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -645,6 +923,64 @@ jobs:
       - name: Start the image and probe it the way the manifests say
         run: hack/runtime-check.sh "$CHART_DIR"
 
+  # The render gates only prove the manifests have the right *shape*. This job
+  # hands them to a real API server: it installs the previous release, upgrades
+  # it to the current tree, and proves the guards that only a live cluster can
+  # exercise - the immutable Service clusterIP transition (the headless ->
+  # NodePort upgrade must be refused with the delete/recreate command), and a
+  # fresh NodePort install that must succeed. Both fixtures disable
+  # persistence because kind has no default StorageClass. The kind action only
+  # installs the binaries (install_only); the script creates and deletes the
+  # cluster so its trap can clean up after a failure too.
+  kind:
+    name: Apply and upgrade on a kind cluster
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # The previous release is read from GHCR with the workflow token; a
+      # private package needs this read scope and nothing else.
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # `install_only` installs kind and kubectl without creating a cluster:
+      # hack/kind-check.sh owns the cluster's lifetime and its name. The
+      # action's post step still probes for its optional local registry; a
+      # missing one must not fail the job.
+      - name: Install kind and kubectl
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          ignore_failed_clean: true
+          version: ${{ env.KIND_VERSION }}
+          kubectl_version: ${{ env.KUBECTL_VERSION }}
+
+      # The previous chart is pulled over OCI. The workflow token is the
+      # credential when the package is private; a fork pull request may get a
+      # token GHCR refuses, and the public package still pulls anonymously, so
+      # the login is a warning rather than a failure.
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! echo "$GITHUB_TOKEN" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" --password-stdin; then
+            echo "::warning::GHCR login failed; the previous chart must pull anonymously"
+          fi
+
+      - name: Install, upgrade and test on kind
+        run: hack/kind-check.sh "$CHART_DIR"
+
   # The tag is a release request: its shape, the CHANGELOG section the release
   # body comes from, and the branch it was cut from are checked here, before the
   # expensive gates start.
@@ -652,6 +988,7 @@ jobs:
     name: Resolve the release tag
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       channel: ${{ steps.resolve.outputs.channel }}
@@ -659,7 +996,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -683,25 +1020,39 @@ jobs:
   release:
     name: Release chart
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [release-tag, lint, schema, runtime]
+    needs: [release-tag, lint, lint-helm3, schema, runtime, kind]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       packages: write
+      # Keyless Sigstore: `id-token: write` lets cosign mint a Fulcio
+      # certificate from the workflow identity, and `attestations: write` lets
+      # actions/attest-build-provenance record the build provenance. Neither
+      # permission is granted outside this job.
+      id-token: write
+      attestations: write
     # One release at a time: two tags pushed close together would otherwise race
     # on the same branch, and the loser fails on a non-fast-forward push after
     # its release already exists.
     concurrency: chart-release
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+
+      # cosign signs both the packaged chart and the OCI artifact keylessly, so
+      # there is no signing key to distribute or rotate.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
 
       - name: Configure Git
         run: |
@@ -733,6 +1084,28 @@ jobs:
           fi
           echo "::notice::packaged $(basename "$package") from the tag"
 
+      # The package is signed with the workflow's OIDC identity: cosign gets a
+      # short-lived Fulcio certificate and writes a Sigstore bundle next to the
+      # package, which is uploaded as a release asset. Nothing is committed and
+      # no long-lived key exists.
+      - name: Sign the chart package (keyless)
+        env:
+          VERSION: ${{ needs.release-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          chart_name=$(awk '/^name:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          package=".cr-release-packages/${chart_name}-${VERSION}.tgz"
+          cosign sign-blob --yes --bundle "${package}.sigstore.json" "$package"
+          test -s "${package}.sigstore.json"
+          echo "::notice::signed $(basename "$package") with a keyless Sigstore bundle"
+
+      # Build provenance for the same package: the attestation is stored by
+      # GitHub and can be verified with `gh attestation verify`.
+      - name: Attest the chart package provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: .cr-release-packages/*.tgz
+
       # The action installs the pinned `cr` binary only: its own release path
       # cannot be used here. It packages "charts changed since the previous
       # tag", which is not the contract, and with packaging skipped its script
@@ -741,7 +1114,7 @@ jobs:
       # upload has already succeeded - fixed on the action's `main`, unreleased
       # as of v1.7.0. `cr index` is what is needed from the binary.
       - name: Install chart-releaser
-        uses: helm/chart-releaser-action@v1.9.0
+        uses: helm/chart-releaser-action@92c6b97fa9f664492a2592e0d1d80bc6bf378957 # v1.9.0
         with:
           version: ${{ env.CHART_RELEASER_VERSION }}
           install_only: true
@@ -771,15 +1144,20 @@ jobs:
           if [ "$CHANNEL" = "rc" ]; then
             args+=(--prerelease --latest=false)
           else
-            args+=(--latest)
+            args+=("$(bash hack/release-latest.sh "$VERSION")")
           fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release edit "$TAG" "${args[@]}"
           else
             gh release create "$TAG" --verify-tag "${args[@]}"
           fi
-          gh release upload "$TAG" "$package" --clobber
-          echo "::notice::$TAG published from the ${CHANNEL} track with the CHANGELOG.md body"
+          bundle="${package}.sigstore.json"
+          if [ ! -s "$bundle" ]; then
+            echo "::error::the Sigstore bundle ${bundle} is missing"
+            exit 1
+          fi
+          gh release upload "$TAG" "$package" "$bundle" --clobber
+          echo "::notice::$TAG published from the ${CHANNEL} track with the CHANGELOG.md body and its Sigstore bundle"
 
       # `cr index` reads the release and its asset back out of GitHub and
       # rewrites `index.yaml` on gh-pages; the package it indexes is the one
@@ -825,9 +1203,22 @@ jobs:
           oci_prefix="${registry}/${GITHUB_REPOSITORY_OWNER,,}/charts"
           echo "${GH_TOKEN}" | helm registry login "$registry" \
             --username "$GITHUB_ACTOR" --password-stdin
-          helm push "$package" "oci://${oci_prefix}"
+          # cosign reads the Docker credential store, not Helm's, so the same
+          # token is logged in there for the signature push below.
+          echo "${GH_TOKEN}" | docker login "$registry" \
+            --username "$GITHUB_ACTOR" --password-stdin
+          push_output=$(helm push "$package" "oci://${oci_prefix}")
+          echo "$push_output"
+          digest=$(grep -oE 'sha256:[0-9a-f]{64}' <<<"$push_output" | head -n1)
+          if [ -z "$digest" ]; then
+            echo "::error::helm push printed no manifest digest, so the OCI artifact cannot be signed"
+            exit 1
+          fi
+          # The digest is immutable; the tag is not, so that is what is signed.
+          cosign sign --yes "${oci_prefix}/${chart_name}@${digest}"
+          docker logout "$registry"
           helm registry logout "$registry"
-          echo "::notice::published ${oci_prefix}/${chart_name}:${VERSION}"
+          echo "::notice::published and signed ${oci_prefix}/${chart_name}@${digest}"
 
       # The tag is the source of truth, so the branch records the release after
       # the fact: a commit whose only change is the version line. A push made
@@ -842,7 +1233,7 @@ jobs:
           git fetch --quiet origin main
           git checkout --quiet -B main origin/main
 
-          current=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          current=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml" | tr -d '"')
           if [ "$current" = "$VERSION" ]; then
             echo "::notice::main already records ${VERSION}; nothing to commit"
             exit 0
@@ -851,23 +1242,57 @@ jobs:
           # main never moves backwards: a release cut from an older commit (a
           # backfill of an old line) publishes and leaves the branch alone, and
           # patch releases on an older line would need a release branch that does
-          # not exist yet.
-          core_current="${current%%-*}"
-          core_released="${VERSION%%-*}"
-          if [ "$core_current" != "$core_released" ]; then
-            lower=$(printf '%s\n%s\n' "$core_current" "$core_released" | sort -V | head -n1)
-            if [ "$lower" = "$core_released" ]; then
-              echo "::warning::main records ${current}, which is newer than ${VERSION} - the branch is left alone"
+          # not exist yet. The comparison is SemVer precedence, not the core
+          # version alone: 2.2.4 beats 2.2.4-rc.2, and 2.2.4-rc.2 beats
+          # 2.2.4-rc.1, so recording an RC over the stable line - or an older RC
+          # over a newer one - is refused rather than committed.
+          status=0
+          python3 hack/semver-compare.py "$current" "$VERSION" || status=$?
+          case "$status" in
+            0)
+              echo "::warning::main records ${current}, which is not older than ${VERSION} - the branch is left alone"
               exit 0
-            fi
-          fi
+              ;;
+            1) ;;
+            *)
+              echo "::error::main records '${current}', which is not a SemVer version - cannot decide whether ${VERSION} is newer"
+              exit 1
+              ;;
+          esac
 
           sed -i "s/^version: .*/version: ${VERSION}/" "$CHART_DIR/Chart.yaml"
           grep -qxF "version: ${VERSION}" "$CHART_DIR/Chart.yaml"
           git add "$CHART_DIR/Chart.yaml"
           git commit --message "chore(release): record ${TAG} [skip ci]"
-          git push --quiet origin main
-          echo "::notice::main now records ${VERSION}"
+
+          # main can move between the checkout and this push (a concurrent
+          # merge, or a second release's record commit). The record commit is
+          # bookkeeping, so it is rebased onto the new tip and retried: never
+          # force-pushed, and never dropped to make the push win.
+          for attempt in 1 2 3; do
+            if output=$(git push origin main 2>&1); then
+              echo "::notice::main now records ${VERSION}"
+              exit 0
+            fi
+            echo "$output" >&2
+            if ! grep -qiE 'non-fast-forward|fetch first|rejected|failed to push' <<<"$output"; then
+              echo "::error::pushing the record commit failed for a reason that is not a race on main"
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              break
+            fi
+            echo "::warning::main moved while the record commit was being pushed; rebasing onto origin/main and retrying (attempt $((attempt + 1))/3)"
+            git fetch --quiet origin main
+            if ! git rebase --quiet origin/main; then
+              git rebase --abort > /dev/null 2>&1 || true
+              echo "::error::the record commit no longer applies to main - resolve the conflict by hand"
+              exit 1
+            fi
+          done
+
+          echo "::error::could not push the record commit to main after 3 attempts; main kept moving under it"
+          exit 1
 
       - name: Summarize
         env:

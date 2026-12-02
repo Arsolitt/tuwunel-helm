@@ -1,0 +1,32 @@
+# MUST fail the render (not the schema): the RTC HTTPRoute attaches to the same
+# Gateway as the homeserver routes, and rtc.domain here is the server_name host.
+# Two routes would then claim the same hostname with different path sets - the
+# homeserver's catch-all and the RTC JWT/LiveKit paths - and the controller would
+# answer one of them. The gateway hostname lists are built from the same values,
+# so the collision can only be seen after normalisation: a port on the delegated
+# domain or on server_name must not hide it either.
+#
+# expect-error: rtc.domain
+server_name: matrix.ci.example
+
+gateway:
+  enabled: true
+  parentRefs:
+    - name: eg
+
+rtc:
+  enabled: true
+  domain: matrix.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  gateway:
+    enabled: true

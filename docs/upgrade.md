@@ -8,6 +8,7 @@
 - [Before you upgrade](#before-you-upgrade)
 - [Upgrading from 1.x to 2.0.0](#upgrading-from-1x-to-200)
 - [Upgrading from 2.0.1 or older](#upgrading-from-201-or-older)
+- [Immutable fields and retained claims](#immutable-fields-and-retained-claims)
 - [Upgrading the image to tuwunel 2.1.0](#upgrading-the-image-to-tuwunel-210)
 - [The database migration window](#the-database-migration-window)
 - [Upgrade procedure](#upgrade-procedure)
@@ -26,6 +27,12 @@
 | `version` | written by the release job | The chart release. `hack/release.sh` cuts a `v<version>` tag, the release job packages that tag and records its version here afterwards, and the published index entry points at the release; the 2.1.0-2.2.0 releases keep the `release-<version>` tag, and the releases up to 2.0.2 the `tuwunel-<version>` tag the tooling of the time created. |
 | `appVersion` | `v2.1.0` | Metadata only: the tuwunel release the defaults target. The image the pod runs comes from `image.tag` (default `v2.1.0`) — no template reads `appVersion`. |
 | `kubeVersion` | `>=1.31.0-0` | Enforced by Helm before anything is rendered. A cluster below 1.31 cannot take the chart at all. `kubeVersion` was introduced by 2.0.0. |
+
+The chart supports **Helm 3.22.1+ and Helm 4.3.0**. CI lints and renders the scenarios under Helm
+3.22.1 as well as Helm 4.3.0 (the runtime job uses Helm 4). There is no `helmVersion` field in
+`Chart.yaml` to enforce it — Helm cannot express a minimum client version there — so the contract
+lives here and in CI. A renderer older than 3.22.1 may not implement the functions the templates use,
+and its error text can differ from what this page quotes.
 
 Separate from all three is the application floor: **the chart requires tuwunel v1.9.0 or newer**.
 That release introduced the `TUWUNEL_*` environment prefix and `tuwunel --health-check`, and the chart
@@ -115,10 +122,23 @@ that the rest of this page deals with.
 > '--dry-run=server' instead"). The client-side render in step 4 catches the schema and cross-value
 > refusals; add `--dry-run=server` when you also want the API server to validate the rendered objects.
 
-> **Warning:** The homeserver runs as a single replica with no rolling update: an upgrade deletes and
-> recreates the one pod. The installed notes say it directly — "Scaling the StatefulSet will probably
-> cause failures and quiet data corruption." There is nothing to fail over to, so plan the downtime
-> rather than expecting a rolling upgrade.
+> **Note:** A chart-only upgrade that renders the same pod template — a newer chart with the same
+> values, no changed default images and no changed default configuration — no longer restarts the
+> homeserver. `helm.sh/chart` is kept off every pod template, and the StatefulSet's `checksum/config`
+> covers the rendered configuration and environment rather than chart metadata; LiveKit's rollout
+> hash covers only the rendered `livekit.yaml`. `helm upgrade` updates the objects and leaves the
+> pods running. Enabling or disabling `metrics.serviceMonitor` is the exception on the RTC side:
+> it rewrites `livekit.yaml` (injecting `prometheus.port`) and the LiveKit pod template (the
+> `metrics` container port and the config checksum), so the LiveKit pod rolls once. A chart release
+> that changes a default image tag or configuration, or any values change that alters the pod
+> template (`config.*`, `env*`, resources, probes, `args`), still rolls the affected workload. The first upgrade from chart 2.2.4 or earlier is the one-time exception:
+> those pod templates carried `helm.sh/chart` (and LiveKit's checksum covered the ConfigMap's
+> labels), so removing it replaces every workload once even with unchanged values.
+
+> **Warning:** When a pod does need replacing, the homeserver runs as a single replica with no surge
+> pod: the old pod is deleted before the new one is created. The installed notes say it directly —
+> "Scaling the StatefulSet will probably cause failures and quiet data corruption." There is nothing
+> to fail over to, so plan downtime for those changes rather than expecting a rolling upgrade.
 
 ## Upgrading from 1.x to 2.0.0
 
@@ -134,19 +154,19 @@ checklist. Rows in the first table require an edit to your values file.
 | The published default `registration_token` (`supa-dupa-secret-token`) is gone, and registration is disabled by default (`config.global.allow_registration: false`) | Bring your own token or shared secret: an `envFromSecret` entry (`REGISTRATION_TOKEN: <secret-name>/<key-name>`) plus `registration_token: "${REGISTRATION_TOKEN}"` under `config.global`; see [Secrets and hardening](./security.md) | Closed: `POST https://<server_name>/_matrix/client/v3/register` answers `403 M_FORBIDDEN: Registration has been disabled.` Broken secret: the server refuses to start with `Registration token was specified but is empty ("")` and `There was a problem with the 'registration_token' directive in your configuration` |
 | `config.global.blurhashing` and `config.global.antispam` were removed | Delete both keys | Quiet: v1.9.2 starts but logs `Config parameter "blurhashing" is unknown to tuwunel, ignoring.` on every start |
 | `rtc.ingress.path` and `rtc.ingress.extraHosts` are rejected instead of ignored | Delete both keys; the RTC ingress always routes the JWT paths and `/` | Schema: `Error: values don't meet the specifications of the schema(s) in the following chart(s): tuwunel: - at '/rtc/ingress': additional properties 'path' not allowed` |
-| Image bumps: tuwunel v1.9.2 (was v1.5.1), lk-jwt-service `0.7.0` (was `0.4.1`), LiveKit `v1.13.7` (was `v1.9.12`) | If you pin `image.tag`, raise it to v1.9.0 or newer. If RTC is enabled, review [Matrix RTC with LiveKit](./rtc.md): lk-jwt-service 0.7.0 has a new `/get_token` contract and requires `LIVEKIT_FULL_ACCESS_HOMESERVERS` | Pinned old tag: the pod never becomes Ready. RTC: signalling breaks while the paths still answer |
+| Image bumps: tuwunel v1.9.2 (was v1.5.1), lk-jwt-service 0.10.0 (the chart's current pin; 1.x shipped `0.4.1`), LiveKit `v1.13.7` (was `v1.9.12`) | If you pin `image.tag`, raise it to v1.9.0 or newer. If RTC is enabled, review [Matrix RTC with LiveKit](./rtc.md): lk-jwt-service 0.10.0 has the `/get_token` contract, requires `LIVEKIT_FULL_ACCESS_HOMESERVERS` and deprecates `LIVEKIT_JWT_PORT` in favour of `LIVEKIT_JWT_BIND` (still read, but the chart refuses it next to the bind it derives; see [RTC images and native minting](#rtc-images-and-native-minting)) | Pinned old tag: the pod never becomes Ready. RTC: signalling breaks while the paths still answer |
 
 The second table is behaviour and config shape you have to plan for or check rather than mechanically
 edit.
 
 | Change | What it means for the upgrade |
 | --- | --- |
-| `config.global.log` defaults to `info` (documented as part of the v1.9 config surface in 2.0.0) | The log level is a config key, not an environment variable — tuwunel has no `RUST_LOG` knob, so a `RUST_LOG` entry in `env` never controlled it. Set `config.global.log` to `trace`, `debug`, `info`, `warn` or `error` |
+| `config.global.log` defaults to `info` (documented as part of the v1.9 config surface in 2.0.0) | The log level is a config key, not an environment variable — tuwunel has no `RUST_LOG` knob, so a `RUST_LOG` entry in `env` never controlled it. Set `config.global.log` to a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug`. Directive support is a relaxation of the earlier level-only rule: existing values keep working |
 | Array-of-tables keys have to keep the list shape: `identity_provider` and `well_known.rtc_transports` written as a nested mapping render as a single TOML table and stop the server | Check those keys in your values file; the chart cannot catch this for you, because `config` is an unvalidated passthrough. v1.9.2 exits with `invalid type: found string "Authentik", expected struct IdentityProvider for key "global.identity_provider.brand"`. See [Tuwunel Configuration](../charts/tuwunel/README.md#tuwunel-configuration) |
 | Every probe is now an exec probe running `tuwunel --health-check`; the readiness probe no longer uses `httpGet /_tuwunel/server_version` | With the defaults there is nothing to do, and the [Probes and database migrations](../charts/tuwunel/README.md#probes-and-database-migrations) budget is in place. Do not disable `probes.startup`: it is the only thing protecting the migration. If external monitoring scraped the old readiness path, point it at `/_tuwunel/server_version` or `/_matrix/client/versions` instead |
 | The startup probe allows 30 minutes (10s x 180) and `terminationGracePeriodSeconds` defaults to 1800 | Keep both at least as long as your database needs to migrate; Kubernetes' own grace-period default of 30 seconds would SIGKILL the migration. See the next section |
 | `Chart.yaml` declares `kubeVersion: '>=1.31.0-0'` | Clusters below 1.31 cannot take chart 2.0.0 at all — see step 5 above |
-| Editing `config` or any `env`/`envRaw`/`envFromSecret` value now rolls the pod (`checksum/config` covers the rendered ConfigMap plus the environment) | Any values edit is a full server restart, and a restart is when the migration runs. Remember that rotating a Secret's *contents* does not roll the pod — only the reference is hashed |
+| Editing `config` or any `env`/`envRaw`/`envFromSecret` value now rolls the pod (`checksum/config` covers the rendered ConfigMap plus the environment) | Any edit that changes the rendered configuration or environment is a full server restart, and a restart is when the migration runs. Remember that rotating a Secret's *contents* does not roll the pod — only the reference is hashed |
 | The CPU limit derives `TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` | On a node with many cores, upstream's `db_pool_max_workers` default of 2048 can exceed the pod's task limit and fail startup with `EAGAIN`; setting `config.global.db_pool_max_workers` to roughly the CPU limit (for example `64`) removes that failure mode |
 
 If your values file predates 1.2.0 rather than 1.1.0, these older changes are still in your path:
@@ -211,6 +231,72 @@ $ kubectl -n <namespace> get statefulset <fullname> -o jsonpath='{.spec.selector
 selectors carry `app.kubernetes.io/name`, `app.kubernetes.io/instance` and the component only, and
 they stay the same through every future chart release.
 
+## Immutable fields and retained claims
+
+Two object families can refuse an upgrade even though the values are valid, because the API server
+cannot change them in place. Neither is fixed by retrying the same values; both need a deliberate
+step first.
+
+### Service: headless ↔ VIP
+
+`service.type` is mutable on its own, but `service.clusterIP` is not. The chart's default is
+headless (`type: ClusterIP`, `clusterIP: None`); `NodePort`/`LoadBalancer`, or an explicit VIP,
+changes the `clusterIP` field. On a cluster-connected upgrade the chart reads the live Service and
+fails the render with the delete/recreate command, rather than letting the API reject the release
+halfway:
+
+```text
+Error: execution error at (...): service.type="NodePort"/service.clusterIP="None" cannot replace the live headless Service "my-release-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:
+
+  kubectl -n <namespace> delete service my-release-tuwunel
+```
+
+Run the printed command, then repeat `helm upgrade`. The replacement Service is not headless, so the
+StatefulSet loses its stable per-pod DNS name (`<pod>.<fullname>.<namespace>.svc`); move anything
+that used it to the Service address. The chart never deletes the Service for you.
+
+`spec.loadBalancerClass` is immutable, too, but only while both the live and the rendered Service
+are `LoadBalancer`s: adding it, changing it or removing it then is refused by the API server. The
+same guard catches it first and prints the same delete/recreate command. Changing `service.type`
+away from `LoadBalancer` - or to it from another type - is allowed by the API and is not guarded.
+It is upgrade-only by nature - `lookup` returns nothing under `helm template`, and the kind
+fixtures set no `loadBalancerClass`, so neither a render nor the kind job exercises the class
+branch.
+
+### PVC: access mode, storage class and size
+
+`accessModes`, `storageClassName` and `volumeMode` are immutable on an existing
+PersistentVolumeClaim. A values edit that changes `persistence.data.accessMode` or
+`storageClass` (or the equivalent `backup.*` keys) fails at the API — with `--atomic` Helm rolls the
+upgrade back, otherwise the release is left failed. Retrying the same values cannot succeed: revert
+the value and re-run `helm upgrade` if the change was accidental, or replace the claim:
+
+1. create a claim with the wanted class/mode and copy the data across (a volume snapshot or a
+   separate pod mounting both claims);
+2. point the release at it with `persistence.data.existingClaim` (or `backup.existingClaim`);
+3. keep the old claim until the new one is verified, then delete it deliberately.
+
+`size` is different: growth is allowed when the StorageClass permits volume expansion, and
+`helm upgrade` with a larger `persistence.data.size`/`backup.size` patches the claim in place. A
+**smaller** request is rejected by the API — the chart cannot shrink a claim, and a client-side
+render does not catch it. Size shrink needs the same new-claim-and-copy path.
+
+### Retention on upgrade and uninstall
+
+`persistence.data.retain` and `backup.retain` default to `true` and put
+`helm.sh/resource-policy: keep` on the claims the chart creates. During an upgrade that still renders
+the claim this changes nothing — the PVC is kept and patched. It matters when the claim would
+otherwise be removed: `helm uninstall`, `enabled: false`, switching to an `existingClaim`, or a
+`fullnameOverride`/`nameOverride` that changes the claim name. Helm then leaves the old PVC behind
+instead of deleting it, but it does **not** move the data: the new claim starts empty and the old
+data stays on the orphaned claim.
+
+The annotation is not a storage guarantee. The PersistentVolume's own
+`persistentVolumeReclaimPolicy` decides what happens once the claim is deleted: `Delete` destroys
+the volume, `Retain` keeps the PV. Verify both layers before relying on a claim surviving a rename
+or uninstall; [Storage and media](./storage-and-media.md#claim-lifecycle-and-retention) has the
+trigger table and the recovery steps.
+
 ## Upgrading the image to tuwunel 2.1.0
 
 Chart 2.2.4 raises the default image from v1.9.4 to v2.1.0. It is a two-minor jump - 2.0 and 2.1 -
@@ -231,10 +317,35 @@ release notes remain the authority on the rest.
 | The database schema is version 17 in both 1.9.4 and 2.1.0 | No schema migration runs for this jump. A rollback is still a restore, not a downgrade ([Rolling back](#rolling-back)). |
 | The apt repository moved | Affects non-container installs only; the chart runs the container image. |
 
-With RTC enabled, native token minting is a new option rather than a migration: `rtc.native.enabled`
-drops `lk-jwt-service` and has tuwunel mint the tokens itself (MSC4195). Leaving it `false` keeps
-the previous render; read [Matrix RTC with LiveKit](./rtc.md#native-token-minting-rtcnativeenabled)
-for the client matrix before turning it on.
+### RTC images and native minting
+
+The chart pins **lk-jwt-service 0.10.0**. That release carries the fix for
+**GHSA-rq24-fh66-rq7x**, an advisory that affects the earlier 0.x line, and it changed two
+environment settings:
+
+- `LIVEKIT_JWT_PORT` is deprecated in favour of `LIVEKIT_JWT_BIND`, and still read by the service.
+  The chart derives `LIVEKIT_JWT_BIND` itself (`:8080`) and refuses a render that also sets
+  `LIVEKIT_JWT_PORT`: `lk-jwt-service` refuses to start with both, so remove the old name and keep
+  the derived bind.
+- `LIVEKIT_FULL_ACCESS_HOMESERVERS` no longer defaults to `*`; without it every token request fails.
+  The chart derives it from `server_name`, so leave it unset unless you need a different set.
+
+The JWT service and LiveKit read the same `LIVEKIT_KEY`/`LIVEKIT_SECRET` map, and the render refuses
+two different maps — a migrated release must point `rtc.jwt.envFromSecret` and
+`rtc.livekit.envFromSecret` at the same secret/keys.
+
+Native token minting (`rtc.native.enabled`) is an alternative, not a migration: it drops
+`lk-jwt-service` and has tuwunel mint LiveKit tokens itself (MSC4195). Compatibility with that
+transport is client-dependent:
+
+| Client | Native MSC4195 |
+| --- | --- |
+| Element Call 0.29 and newer | direct; reads the `m.livekit` focus |
+| Element Call 0.28.1/0.28.2, Element X 26.11 | works through the compatibility transport the chart injects into `well_known` |
+| Older clients | cannot use native minting; no media |
+
+Keep `rtc.native.enabled: false` (the JWT service) if you still have older clients, and read
+[Matrix RTC with LiveKit](./rtc.md#native-token-minting-rtcnativeenabled) before switching.
 
 ## The database migration window
 
@@ -310,8 +421,10 @@ recipe; this is the standard sequence in the order that matters.
    $ kubectl logs -f statefulset/my-release-tuwunel
    ```
 
-6. **Wait for Ready.** One replica is recreated, and readiness only arrives when the migration has
-   finished and the server accepted its configuration:
+6. **Wait for Ready.** When the values change the pod template, the one replica is recreated; a
+   chart-only bump leaves it running (the first upgrade from 2.2.4 or earlier is the one-time
+   exception noted above). Readiness only arrives when the migration has finished and the server
+   accepted its configuration:
 
    ```console
    $ kubectl rollout status statefulset/my-release-tuwunel --timeout=35m
@@ -326,8 +439,9 @@ recipe; this is the standard sequence in the order that matters.
 
    The hook pod runs `wget -q --spider http://my-release-tuwunel.<namespace>.svc:8080/_tuwunel/server_version`
    (8080 is the default `service.port`) and exits non-zero on any non-2xx answer, so a failure is a
-   real one. It is left behind (`helm.sh/hook-delete-policy: before-hook-creation`), which is why
-   `--logs` and `kubectl logs` both work.
+   real one. Its delete policy is `before-hook-creation,hook-succeeded`: a successful run removes
+   the pod after Helm has collected the logs (`helm test --logs`), while a failed pod stays until
+   the next hook creation, where `kubectl logs <fullname>-test-connection` works.
 
 Lines worth recognising in the output:
 

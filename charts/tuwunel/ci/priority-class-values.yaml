@@ -1,0 +1,7 @@
+# Scenario: the server pod runs under a PriorityClass.
+#
+# The class is a cluster object the chart does not manage; the render only has
+# to place the name on the pod spec. The runtime job starts the container
+# directly, so no class has to exist for it.
+server_name: matrix.ci.example
+priorityClassName: ci-priority

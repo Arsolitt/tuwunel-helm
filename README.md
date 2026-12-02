@@ -31,7 +31,7 @@ The chart is also published to GHCR as an OCI artifact, which needs no repositor
 
 ```console
 helm install my-release --set server_name=matrix.example.org \
-  oci://ghcr.io/arsolitt/charts/tuwunel --version 2.2.2
+  oci://ghcr.io/arsolitt/charts/tuwunel --version 2.2.4
 ```
 
 ## TL;DR
@@ -45,8 +45,12 @@ helm install --set server_name=matrix.example.org tuwunel/tuwunel
 To install the chart with the release name `my-release`:
 
 ```console
-helm install my-release tuwunel/tuwunel
+helm install my-release --set server_name=matrix.example.org tuwunel/tuwunel
 ```
+
+`server_name` is required: `values.schema.json` rejects a missing or empty value, so a bare
+`helm install my-release tuwunel/tuwunel` fails before anything is rendered. Set it to the Matrix
+domain clients and user IDs will use, and keep it for the lifetime of the database.
 
 ## Uninstalling the Chart
 
@@ -174,7 +178,7 @@ exists only because a tag was pushed. Both tracks are cut from `main` and the ta
 
 | Track | Tag | GitHub release |
 | --- | --- | --- |
-| stable | `v2.1.0` | normal, takes "Latest" |
+| stable | `v2.1.0` | normal; takes "Latest" only when the version is >= the newest non-RC `v*` tag, otherwise `--latest=false` plus a `::warning::` backfill notice |
 | release candidate | `v2.1.0-rc.1` | pre-release, never "Latest" |
 
 1. Write the section the release body comes from: `## [<version>]` in

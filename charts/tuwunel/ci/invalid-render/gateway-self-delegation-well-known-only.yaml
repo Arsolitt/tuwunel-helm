@@ -1,0 +1,23 @@
+# MUST fail the render (not the schema): serverNameWellKnownOnly: true narrows
+# the server_name host to /.well-known/matrix, but config.global.well_known.server
+# delegates to that same host once tuwunel.host drops the port. The homeserver
+# route's catch-all still serves every path on the host, so the narrowing would
+# be a silent no-op: /_matrix would stay reachable through it. The Gateway
+# template refuses that, like the Ingress does; self-delegation without the flag
+# is legal and keeps rendering (ci/gateway-values.yaml).
+#
+# expect-error: serverNameWellKnownOnly
+server_name: matrix.ci.example
+
+serverNameWellKnownOnly: true
+
+config:
+  global:
+    well_known:
+      # The delegated domain resolves to server_name after normalisation.
+      server: matrix.ci.example:443
+
+gateway:
+  enabled: true
+  parentRefs:
+    - name: ci-gateway

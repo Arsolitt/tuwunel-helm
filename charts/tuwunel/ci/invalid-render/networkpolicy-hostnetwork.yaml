@@ -1,0 +1,24 @@
+# MUST fail the render (not the schema): a CNI NetworkPolicy does not govern
+# pods on the host network, so with rtc.livekit.networkMode left at its
+# hostNetwork default the rendered policy would look like a default-deny while
+# every host port stayed reachable. The NetworkPolicy template refuses it.
+#
+# expect-error: networkPolicy.enabled
+server_name: matrix.ci.example
+
+networkPolicy:
+  enabled: true
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET

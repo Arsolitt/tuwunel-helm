@@ -1,0 +1,10 @@
+# Render-only: backup.path is normalized, not preserved.
+#
+# The mount path and the injected config.global.database_backup_path both use
+# the canonical `/backups`, so a trailing slash cannot make the volume and the
+# server's write path disagree.
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  path: "/backups/"

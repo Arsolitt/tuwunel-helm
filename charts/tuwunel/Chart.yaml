@@ -2,6 +2,7 @@ apiVersion: v2
 appVersion: v2.1.0
 description: Helm chart for tuwunel - a Matrix homeserver based on Conduit with optional LiveKit RTC support
 home: https://github.com/Arsolitt/tuwunel-helm
+icon: https://raw.githubusercontent.com/Arsolitt/tuwunel-helm/main/charts/tuwunel/icon.svg
 keywords:
 - tuwunel
 - matrix

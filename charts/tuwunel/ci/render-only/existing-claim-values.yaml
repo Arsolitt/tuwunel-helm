@@ -1,0 +1,11 @@
+# Render-only: the data volume is an existing PersistentVolumeClaim.
+#
+# The StatefulSet mounts the named claim instead of rendering its own, so the
+# fixture cannot be started by the runtime job - there is no claim to mount in
+# docker - but the render has to keep the volume, the mount and the
+# persistence.data.enabled interaction intact.
+server_name: matrix.ci.example
+
+persistence:
+  data:
+    existingClaim: ci-data

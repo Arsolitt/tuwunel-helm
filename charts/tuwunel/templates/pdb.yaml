@@ -1,0 +1,30 @@
+{{- if .Values.podDisruptionBudget.enabled }}
+{{- $pdb := .Values.podDisruptionBudget }}
+{{- /* An IntOrString bound may legitimately be 0 (maxUnavailable: 0), so
+       emptiness is tested against nil and the empty string, not `empty`. */}}
+{{- $minSet := and (not (kindIs "invalid" $pdb.minAvailable)) (ne (printf "%v" $pdb.minAvailable) "") }}
+{{- $maxSet := and (not (kindIs "invalid" $pdb.maxUnavailable)) (ne (printf "%v" $pdb.maxUnavailable) "") }}
+{{- if and $minSet $maxSet }}
+{{- fail (printf "podDisruptionBudget.minAvailable (%v) and podDisruptionBudget.maxUnavailable (%v) are both set: set exactly one of the two bounds" $pdb.minAvailable $pdb.maxUnavailable) }}
+{{- end }}
+{{- if not (or $minSet $maxSet) }}
+{{- fail (printf "podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable are both empty: set exactly one of the two bounds") }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "tuwunel.fullname" . }}
+  labels:
+    {{- include "tuwunel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tuwunel
+spec:
+  {{- if $minSet }}
+  minAvailable: {{ $pdb.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ $pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "tuwunel.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: tuwunel
+{{- end }}

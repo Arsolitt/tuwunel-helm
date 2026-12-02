@@ -2,6 +2,14 @@
 {{- $livekit := .Values.rtc.livekit }}
 {{- $hostNetwork := eq $livekit.networkMode "hostNetwork" }}
 {{- $rtcConfig := (get $livekit.config "rtc" | default dict) }}
+{{/* One credential map feeds both pods: the init container's envsubst and the
+     homeserver's [global.livekit] read the same LIVEKIT_KEY/LIVEKIT_SECRET, so
+     a second map here could only make them disagree. The helper resolves it
+     (native wins when enabled) and refuses a map without the key pair, which
+     is what keeps the placeholders from being substituted with nothing. */}}
+{{- $credentials := fromYaml (include "tuwunel.livekitSecret" .) }}
+{{- include "tuwunel.assertNoReservedPodAnnotations" (default (dict) $livekit.podAnnotations) }}
+{{- $serviceAccount := include "tuwunel.serviceAccountName" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,16 +28,25 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "tuwunel.labels" . | nindent 8 }}
+        {{- include "tuwunel.podLabels" . | nindent 8 }}
         app.kubernetes.io/component: rtc-livekit
       annotations:
         # livekit.yaml only reaches the pod through the init container, so
-        # without this a configuration change would never restart it.
-        checksum/livekit-config: {{ include (print $.Template.BasePath "/rtc/livekit-configmap.yaml") . | sha256sum }}
+        # without this a configuration change would never restart it. The
+        # checksum covers the rendered config alone, not this ConfigMap's
+        # labels, so a chart-version bump leaves the pod running.
+        checksum/livekit-config: {{ include "tuwunel.livekitConfig" . | sha256sum }}
         {{- with $livekit.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- if $serviceAccount }}
+      serviceAccountName: {{ $serviceAccount | quote }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if $hostNetwork }}
       # hostNetwork pins the RTC endpoint to the node whose address rtc.domain
       # resolves to, which is what makes the fixed ports below reachable.
@@ -40,28 +57,27 @@ spec:
       {{- else }}
       hostNetwork: false
       {{- end }}
+      {{- with $livekit.podSecurityContext }}
       securityContext:
-        seccompProfile:
-          type: RuntimeDefault
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       initContainers:
         - name: config-processor
-          image: "{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
+          image: "{{ include "tuwunel.image" (dict "repository" .Values.initContainer.image.repository "tag" .Values.initContainer.image.tag "digest" .Values.initContainer.image.digest) }}"
           imagePullPolicy: {{ .Values.initContainer.image.pullPolicy }}
           command: ["/bin/sh", "-c"]
           args:
             - envsubst < /tmp/config-template/livekit.yaml > /tmp/config/livekit.yaml
-          {{- if or ($livekit.env) ($livekit.envRaw) ($livekit.envFromSecret) }}
+          {{- if or ($livekit.env) ($livekit.envRaw) $credentials }}
           env:
           {{- range $key, $val := $livekit.env }}
             - name: {{ $key }}
               value: {{ $val | quote }}
           {{- end }}
-          {{- if $livekit.envRaw }}
-            {{- with $livekit.envRaw }}
-              {{- toYaml . | nindent 12 }}
-            {{- end }}
+          {{- with $livekit.envRaw }}
+            {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- range $key, $val := $livekit.envFromSecret }}
+          {{- range $key, $val := $credentials }}
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:
@@ -84,12 +100,17 @@ spec:
                 - ALL
       containers:
         - name: livekit
-          image: "{{ $livekit.image.repository }}:{{ $livekit.image.tag }}"
+          image: "{{ include "tuwunel.image" (dict "repository" $livekit.image.repository "tag" $livekit.image.tag "digest" $livekit.image.digest) }}"
           imagePullPolicy: {{ $livekit.image.pullPolicy }}
           args: ["--config", "/tmp/config/livekit.yaml"]
           ports:
             - name: http
               containerPort: {{ $livekit.config.port }}
+            {{- if .Values.metrics.serviceMonitor.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.serviceMonitor.port }}
+              protocol: TCP
+            {{- end }}
             {{- if (get $rtcConfig "tcp_port") }}
             - name: rtc-tcp
               containerPort: {{ get $rtcConfig "tcp_port" }}
@@ -118,12 +139,10 @@ spec:
               mountPath: /tmp/config
             - name: tmp
               mountPath: /tmp
+          {{- with $livekit.securityContext }}
           securityContext:
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml $livekit.resources | nindent 12 }}
       {{- with $livekit.nodeSelector }}

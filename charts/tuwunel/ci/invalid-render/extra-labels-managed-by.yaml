@@ -1,0 +1,8 @@
+# A second managed-by key would duplicate the label the chart renders on every
+# object and pod template, and the last YAML occurrence would silently win.
+#
+# expect-error: app.kubernetes.io/managed-by
+server_name: matrix.ci.example
+
+extraLabels:
+  app.kubernetes.io/managed-by: other

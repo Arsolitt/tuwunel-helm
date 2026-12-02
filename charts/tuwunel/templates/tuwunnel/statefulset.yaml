@@ -1,20 +1,15 @@
 {{/* The only template that renders in every release, so the upgrade guard lives
      here; see tuwunel.assert-selector-migration in _helpers.tpl. */}}
 {{- include "tuwunel.assert-selector-migration" . }}
+{{- include "tuwunel.assertNoReservedPodAnnotations" (default (dict) .Values.podAnnotations) }}
 
-{{- $threads := 1 }}
-{{- if .Values.resources.limits.cpu }}
-  {{- if typeIs "string" .Values.resources.limits.cpu }}
-    {{- $trimmed := trimSuffix "m" .Values.resources.limits.cpu }}
-    {{- $value := ternary (float64 $trimmed | ceil | mul 1000) $trimmed (contains "." $trimmed) | int64 }}
-    {{- if eq (mod $value 1000) 0 }}
-      {{- $threads = div $value 1000 }}
-    {{- else }}
-      {{- $threads = add1 (div $value 1000) }}
-    {{- end }}
-  {{- else }}
-    {{- $threads = .Values.resources.limits.cpu }}
-  {{- end }}
+{{/* The worker-thread count follows Kubernetes CPU semantics: `m` is the only
+     millicore form, so "2" is two cores and 1500m rounds up to two threads.
+     tuwunel.tokioThreads accepts both the string and the YAML-number form. */}}
+{{- $hasCpuLimit := and .Values.resources.limits (hasKey .Values.resources.limits "cpu") }}
+{{- $threads := "" }}
+{{- if $hasCpuLimit }}
+{{- $threads = include "tuwunel.tokioThreads" (get .Values.resources.limits "cpu") }}
 {{- end }}
 
 {{/* The chart owns the listener: TUWUNEL_PORT and TUWUNEL_ADDRESS come from the
@@ -32,6 +27,18 @@
 {{- fail (printf "config.global.server_name (%v) must equal server_name (%v): the chart sets TUWUNEL_SERVER_NAME from server_name" $configServerName .Values.server_name) }}
 {{- end }}
 
+{{/* The container root is read-only, so the database has to land inside a
+     mounted volume: a path outside /data and the extra mounts disappears with
+     the container (or fails at startup). backup.path is only mounted when
+     backups are enabled, so it is only a mount collision then. */}}
+{{- $databasePath := include "tuwunel.normalizePath" (get $global "database_path" | default "/data/db") }}
+{{- include "tuwunel.assertDatabasePath" (dict "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
+{{- $backupPath := "" }}
+{{- if .Values.backup.enabled }}
+{{- $backupPath = .Values.backup.path }}
+{{- end }}
+{{- include "tuwunel.assertMountPaths" (dict "backupPath" $backupPath "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
+
 {{/* The sidecar container and its crontab volume are gated on backup.scheduled,
      but the ConfigMap they mount belongs to the backups-enabled render: a
      dangling volume keeps the pod in ContainerCreating forever, and the SIGUSR2
@@ -45,17 +52,14 @@
      inside the RTC stack, and it is the init container's envsubst environment
      that has to carry the LiveKit key pair: the configuration refers to them as
      ${LIVEKIT_KEY}/${LIVEKIT_SECRET}, and a missing pair would leave an empty
-     [global.livekit] the server refuses at startup. The fallback to
-     rtc.livekit.envFromSecret keeps a native cutover to one value. */}}
+     [global.livekit] the server refuses at startup. The shared helper resolves
+     the one map both RTC pods read and fails when it is missing the pair. */}}
 {{- if and .Values.rtc.native.enabled (not .Values.rtc.enabled) }}
 {{- fail "rtc.native.enabled needs rtc.enabled: native LiveKit tokens replace this chart's JWT service, which only renders with the RTC stack enabled" }}
 {{- end }}
 {{- $nativeEnv := dict }}
 {{- if .Values.rtc.native.enabled }}
-{{- $nativeEnv = .Values.rtc.native.envFromSecret | default .Values.rtc.livekit.envFromSecret }}
-{{- if not (and (hasKey $nativeEnv "LIVEKIT_KEY") (hasKey $nativeEnv "LIVEKIT_SECRET")) }}
-{{- fail "rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET: set both in rtc.native.envFromSecret (or rtc.livekit.envFromSecret) so the init container can substitute them into [global.livekit]" }}
-{{- end }}
+{{- $nativeEnv = fromYaml (include "tuwunel.livekitSecret" .) }}
 {{- end }}
 {{/* A key the release already declares through env/envFromSecret is not
      duplicated; envRaw may override the same key and is left as the user
@@ -89,7 +93,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "tuwunel.labels" . | nindent 8 }}
+        {{- include "tuwunel.podLabels" . | nindent 8 }}
         app.kubernetes.io/component: tuwunel
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
@@ -112,6 +116,10 @@ spec:
         fsGroup: 2020
         seccompProfile:
           type: RuntimeDefault
+      {{- $serviceAccountName := include "tuwunel.serviceAccountName" . }}
+      {{- if $serviceAccountName }}
+      serviceAccountName: {{ $serviceAccountName | quote }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -129,7 +137,7 @@ spec:
       {{- end }}
       initContainers:
         - name: config-processor
-          image: "{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}"
+          image: {{ include "tuwunel.image" (dict "repository" .Values.initContainer.image.repository "tag" .Values.initContainer.image.tag "digest" .Values.initContainer.image.digest) | quote }}
           imagePullPolicy: {{ .Values.initContainer.image.pullPolicy }}
           command: ["/bin/sh", "-c"]
           args:
@@ -167,9 +175,15 @@ spec:
               mountPath: /tmp/config
             - name: tmp
               mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
       containers:
         - name: tuwunel
-          image: "{{ .Values.image.repository }}:{{ tpl .Values.image.tag . }}"
+          image: {{ include "tuwunel.image" (dict "repository" .Values.image.repository "tag" (tpl .Values.image.tag .) "digest" .Values.image.digest) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with .Values.args }}
           args:
@@ -187,7 +201,7 @@ spec:
             - mountPath: /tmp
               name: tmp
             {{- if .Values.backup.enabled }}
-            - mountPath: {{ .Values.backup.path }}
+            - mountPath: {{ include "tuwunel.normalizePath" .Values.backup.path }}
               name: backup
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
@@ -208,17 +222,19 @@ spec:
             - name: TUWUNEL_SERVER_NAME
               value: {{ required "You must set a server name otherwise no one will be able to reach you" .Values.server_name | quote }}
             - name: TUWUNEL_DATABASE_PATH
-              value: {{ get $global "database_path" | default "/data/db" | quote }}
+              value: {{ $databasePath | quote }}
             - name: TUWUNEL_PORT
               value: {{ .Values.service.port | quote }}
             # Same value as config.global.address in the rendered config.toml;
             # the env var is what tuwunel reads when both are present.
             - name: TUWUNEL_ADDRESS
               value: {{ get $global "address" | default "::" | toJson | quote }}
+            {{- if $hasCpuLimit }}
             - name: TOKIO_WORKER_THREADS
               value: {{ $threads | quote }}
             - name: TUWUNEL_ROCKSDB_PARALLELISM_THREADS
               value: {{ $threads | quote }}
+            {{- end }}
             # The same variables the init container substitutes into the
             # configuration, so ${VAR} placeholders and direct references agree.
             {{- range $key, $val := .Values.env }}
@@ -283,7 +299,7 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
         {{- if .Values.backup.scheduled }}
         - name: backup
-          image: "{{ .Values.busybox.image.repository }}:{{ .Values.busybox.image.tag }}"
+          image: {{ include "tuwunel.image" (dict "repository" .Values.busybox.image.repository "tag" .Values.busybox.image.tag "digest" .Values.busybox.image.digest) | quote }}
           imagePullPolicy: {{ .Values.busybox.image.pullPolicy }}
           # crond runs in the foreground (no init/daemonize) with the crontab
           # from the configmap; the schedule's job is a SIGUSR2 to the server,

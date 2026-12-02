@@ -1,0 +1,12 @@
+# MUST fail the render (not the schema): a Matrix server name may be an IP
+# literal in brackets (`[2001:db8::5]:8448`), but the host fields the chart
+# renders from it are Kubernetes host fields, and an Ingress rule host cannot be
+# an IPv6 literal. tuwunel.host refuses it instead of rendering a manifest the
+# API server would reject.
+#
+# expect-error: server_name
+server_name: "[2001:db8::5]:8448"
+
+ingress:
+  enabled: true
+  class: nginx

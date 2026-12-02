@@ -1,0 +1,7 @@
+# Scenario: every object is named from fullnameOverride.
+#
+# The returned names are the contract a user pins in DNS, monitoring and
+# backup tooling; a release that ignores the override or truncates it
+# differently has to fail here.
+server_name: matrix.ci.example
+fullnameOverride: tuwunel-ci-override

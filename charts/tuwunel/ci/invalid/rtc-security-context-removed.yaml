@@ -1,0 +1,10 @@
+# The security contexts are part of the chart's non-root default. Setting one
+# to null removes it from the coalesced values, so the schema's required list
+# refuses the install instead of rendering an unhardened LiveKit pod.
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+  livekit:
+    podSecurityContext: null

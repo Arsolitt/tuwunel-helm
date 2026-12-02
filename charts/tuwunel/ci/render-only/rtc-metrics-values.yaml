@@ -1,0 +1,37 @@
+# Render-only: the LiveKit ServiceMonitor success path. The same RTC release as
+# ci/rtc-values.yaml, plus metrics.serviceMonitor.enabled - so every derived
+# value is left unset and the chart must inject prometheus.port into livekit.yaml
+# and expose the matching metrics port on the Deployment and Service. The
+# ServiceMonitor is a monitoring.coreos.com kind, which kubeconform has no schema
+# for, so it is rendered and linted but kept out of the schema loop.
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  ingress:
+    enabled: true
+    class: nginx
+    tls: true
+    tlsSecretName: rtc-ci-tls
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+
+metrics:
+  serviceMonitor:
+    enabled: true
+
+config:
+  global:
+    allow_federation: false

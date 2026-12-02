@@ -1,0 +1,12 @@
+# MUST fail the render (not the schema): the schema only checks the five-field
+# shape, and busybox crond accepts a spool file whose fields are nonsense - it
+# simply never fires the job, so scheduled backups would silently never run.
+# The backup-crontabs template validates bounds, ranges and steps instead.
+#
+# expect-error: backup.schedule
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  scheduled: true
+  schedule: "banana apple pear plum kiwi"

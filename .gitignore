@@ -4,3 +4,4 @@ output
 .DS_Store
 .cr-release-packages/
 .cr-index/
+specs/

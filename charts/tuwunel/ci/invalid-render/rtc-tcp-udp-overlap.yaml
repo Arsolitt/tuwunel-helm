@@ -1,0 +1,19 @@
+# MUST fail the render (not the schema): the RTC TCP port and the UDP media
+# range overlap, so LiveKit would bind one number both as its TCP listener and
+# as a UDP media port. Each field is in bounds on its own, so the schema cannot
+# catch the collision; the Service template compares them and names both.
+#
+# expect-error: tcp_port
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  livekit:
+    networkMode: hostNetwork
+    config:
+      rtc:
+        tcp_port: 7881
+        port_range_start: 7881
+        port_range_end: 7890

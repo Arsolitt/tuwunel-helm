@@ -10,9 +10,32 @@ metadata:
     app.kubernetes.io/component: tuwunel-test
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-delete-policy: "before-hook-creation,hook-succeeded"
 spec:
   restartPolicy: Never
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- $sa := include "tuwunel.serviceAccountName" . }}
+  {{- if $sa }}
+  serviceAccountName: {{ $sa | quote }}
+  {{- end }}
+  {{- if .Values.priorityClassName }}
+  priorityClassName: {{ .Values.priorityClassName | quote }}
+  {{- end }}
+  {{- if .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml .Values.nodeSelector | nindent 4 }}
+  {{- end }}
+  {{- if .Values.tolerations }}
+  tolerations:
+    {{- toYaml .Values.tolerations | nindent 4 }}
+  {{- end }}
+  {{- if .Values.affinity }}
+  affinity:
+    {{- toYaml .Values.affinity | nindent 4 }}
+  {{- end }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 65534
@@ -21,7 +44,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: wget
-      image: "{{ .Values.busybox.image.repository }}:{{ .Values.busybox.image.tag }}"
+      image: "{{ include "tuwunel.image" (dict "repository" .Values.busybox.image.repository "tag" .Values.busybox.image.tag "digest" (dig "digest" "" .Values.busybox.image)) }}"
       imagePullPolicy: {{ .Values.busybox.image.pullPolicy }}
       command: ["wget"]
       args:

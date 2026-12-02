@@ -1,0 +1,10 @@
+# MUST fail the render (not the schema): extraLabels is appended after the
+# standard labels, so app.kubernetes.io/name would appear twice in the object
+# metadata and YAML parsers would keep the user's value while selectors keep the
+# chart's. The labels helper refuses the reserved key instead.
+#
+# expect-error: extraLabels
+server_name: matrix.ci.example
+
+extraLabels:
+  app.kubernetes.io/name: other

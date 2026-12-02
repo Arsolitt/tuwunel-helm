@@ -1,0 +1,10 @@
+# MUST fail the render (not the schema): podLabels is merged after the standard
+# pod labels, so app.kubernetes.io/name would appear twice - and the chart's
+# pod-template labels must stay a superset of the immutable selector. The
+# podLabels helper refuses the reserved key instead.
+#
+# expect-error: podLabels
+server_name: matrix.ci.example
+
+podLabels:
+  app.kubernetes.io/name: other

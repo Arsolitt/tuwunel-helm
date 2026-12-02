@@ -1,0 +1,8 @@
+# MUST be rejected: the LiveKit HTTP listener port is pinned to the TCP port
+# range. A value past 65535 renders an invalid port everywhere it is used.
+server_name: matrix.ci.example
+
+rtc:
+  livekit:
+    config:
+      port: 70000

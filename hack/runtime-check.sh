@@ -12,8 +12,11 @@
 # a readiness path that answers 403 while federation is disabled leaves the pod
 # permanently NotReady.
 #
-# So every fixture is rendered, then driven by what that render *says* - this
-# script hardcodes no env name, no path and no probe:
+# So every fixture is rendered, then driven by what that render *says* - the
+# script's only fixed values are four fallbacks a render may not supply: the
+# LIVEKIT_KEY / LIVEKIT_SECRET credential names it must fake to prove they reach
+# envsubst, /data/db when the render names no database path, and busybox:1.37 for
+# the crontab signal fallback:
 #
 #   1. `helm template` the fixture and parse the manifests (python3 + PyYAML);
 #   2. read the `tuwunel` container (image, command, args, env, ports, probes),
@@ -21,14 +24,24 @@
 #      `envsubst`, and the `helm.sh/hook: test` pod - its URL is the readiness
 #      surface `helm test` talks to;
 #   3. run that init container as rendered (same image, command, args and env,
-#      every secretKeyRef faked with a placeholder) so the config the server
-#      really reads is produced by the chart's own mechanism, not by a copy of
-#      its assumptions held in this file;
+#      every secretKeyRef faked with a non-empty per-key placeholder) so the
+#      config the server really reads is produced by the chart's own mechanism,
+#      not by a copy of its assumptions held in this file;
 #   4. start the image with the rendered env, that substituted config mounted
 #      where the manifest reads it, and a tmpfs at the rendered database path;
 #   5. assert, in this order: the container is still running, the *rendered*
-#      probe command exits 0, and the rendered readiness URL answers 200;
-#   6. when the substituted config asks for online backups
+#      probe command exits 0, and the rendered readiness URL answers 200. The
+#      URL's own scheme is kept: https keeps certificate verification unless
+#      RUNTIME_CHECK_INSECURE=1 asks for a self-signed test endpoint;
+#   6. when the render carries the LiveKit Deployment, drive the RTC pods the
+#      same way: run their config init container (its image, command, args and
+#      env, the credential refs faked with non-empty placeholders), refuse a
+#      substituted livekit.yaml that still contains a ${...} placeholder (or a
+#      key/secret the render left empty), then start LiveKit and the JWT
+#      service as those Deployments describe - host networking for a
+#      hostNetwork pod, one published TCP port per rendered port otherwise -
+#      and require their rendered readiness probes to answer 200;
+#   7. when the substituted config asks for online backups
 #      (database_backup_path + admin_signal_execute), drive the backup path the
 #      render describes: with a sidecar whose crontab fires inside the wait
 #      window, start *that* sidecar the way the manifest says - its image,
@@ -38,12 +51,20 @@
 #      which is all this gate used to do, is exactly what hides a sidecar that
 #      cannot start its own job. A schedule that cannot fire in time (say
 #      `0 3 * * *`) falls back to that single hand-run signal, and says so.
+#   8. once that backup repository exists, run the documented restore drill on
+#      it: the same rendered image, entrypoint, user, env and config, the backup
+#      volume read-write, and a *fresh* database path in place of the live
+#      tmpfs. The one-shot server has to exit 0 and log `Restored database
+#      backup`; then a normal server starts on the restored files and has to
+#      pass the rendered probe and readiness URL. A fixture without backups
+#      never enters this leg.
 #
 # A container that exits on its own is a failure of that fixture, never a slow
 # start.
 #
 # usage: hack/runtime-check.sh [chart-dir]     (default: charts/tuwunel)
 #        RUNTIME_CHECK_TIMEOUT=<seconds>       (ready budget per fixture, default 180)
+#        RUNTIME_CHECK_INSECURE=1              (accept a self-signed https endpoint)
 #
 # Scenarios are <chart-dir>/ci/*-values.yaml. Needs docker with a running
 # daemon, helm and python3 with pyyaml. Exits non-zero on
@@ -72,8 +93,8 @@ endgroup() {
 
 # A failing fixture aborts the run: it prints the fixture, the image, the
 # assertion that failed and the server's own stderr, which is where a config
-# value of the wrong type or a failed bind shows up. A sidecar this run started
-# is part of the verdict too, so its state is printed as well.
+# value of the wrong type or a failed bind shows up. A sidecar or RTC container
+# this run started is part of the verdict too, so its logs are printed as well.
 fail() {
   echo "::error file=$values::$values: $1"
   echo "FAIL $values $image -> $1"
@@ -85,6 +106,12 @@ fail() {
     echo "--- $backup_container (running: $(docker inspect -f '{{.State.Running}}' "$backup_container"), exit code $(docker inspect -f '{{.State.ExitCode}}' "$backup_container")) ---"
     docker logs "$backup_container" 2>&1 | tail -20 || true
   fi
+  for extra in "$restore_container" "$restored_container" "$livekit_container" "$jwt_container"; do
+    [ -n "$extra" ] || continue
+    docker inspect "$extra" >/dev/null 2>&1 || continue
+    echo "--- $extra (running: $(docker inspect -f '{{.State.Running}}' "$extra"), exit code $(docker inspect -f '{{.State.ExitCode}}' "$extra")) ---"
+    docker logs "$extra" 2>&1 | tail -40 || true
+  done
   exit 1
 }
 
@@ -95,7 +122,25 @@ shopt -s nullglob
 
 container=""
 backup_container=""
+restore_container=""
+restored_container=""
+livekit_container=""
+jwt_container=""
 cleanup() {
+  # The restore one-shot and the server started on its output are independent of
+  # the live server's namespace; remove them before it. Leaving a restore
+  # container behind would keep a restore loop alive, which is the documented
+  # danger.
+  for restore_extra in "$restore_container" "$restored_container"; do
+    [ -n "$restore_extra" ] || continue
+    docker rm -f "$restore_extra" >/dev/null 2>&1 || true
+  done
+  # The RTC pods are independent of the server's namespace; remove them first so
+  # a failed RTC leg never leaves a listener behind.
+  for rtc_container in "$jwt_container" "$livekit_container"; do
+    [ -n "$rtc_container" ] || continue
+    docker rm -f "$rtc_container" >/dev/null 2>&1 || true
+  done
   # The backup sidecar joins the server's PID namespace, so it is removed first
   # (removing the server takes its dependents with it, but an explicit removal
   # keeps this path free of daemon complaints).
@@ -147,6 +192,44 @@ while True:
 PY
 }
 
+# Probe a rendered readiness surface the way the kubelet would: the container
+# must still be running, and the path must answer 200 within the per-fixture
+# budget. A container that exited is a failure with its own logs, never a slow
+# start. https keeps certificate verification unless RUNTIME_CHECK_INSECURE=1
+# asks for a self-signed endpoint.
+wait_http() {
+  local label="$1" target="$2" scheme="$3" port="$4" path="$5"
+  local deadline=$((SECONDS + ${RUNTIME_CHECK_TIMEOUT:-180})) got="" hint=""
+  local tls=()
+  case "$scheme" in
+    http | https) ;;
+    *) fail "$label readiness probe names an unsupported scheme '$scheme'" ;;
+  esac
+  if [ "$scheme" = "https" ] && [ "${RUNTIME_CHECK_INSECURE:-0}" = "1" ]; then
+    tls=(--insecure)
+  fi
+  while :; do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$target")" != "true" ]; then
+      echo "--- $target (exit code $(docker inspect -f '{{.State.ExitCode}}' "$target")) ---"
+      docker logs "$target" 2>&1 | tail -40 || true
+      fail "$label exited on its own (exit code $(docker inspect -f '{{.State.ExitCode}}' "$target")) instead of serving"
+    fi
+    got=$(curl -fsS ${tls[@]+"${tls[@]}"} -o /dev/null -w '%{http_code}' --max-time 3 \
+      "${scheme}://127.0.0.1:${port}${path}" 2>/dev/null || true)
+    if [ "$got" = "200" ]; then
+      return 0
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      hint="$label readiness path $path never answered 200 within ${RUNTIME_CHECK_TIMEOUT:-180}s"
+      if [ "$scheme" = "https" ] && [ "${RUNTIME_CHECK_INSECURE:-0}" != "1" ]; then
+        hint="$hint (the URL scheme is https and RUNTIME_CHECK_INSECURE=1 is not set, so a self-signed test endpoint cannot be verified)"
+      fi
+      fail "$hint"
+    fi
+    sleep 1
+  done
+}
+
 # Per-run id for container names and scratch dirs: leftovers from a
 # killed run (or a concurrent invocation on a shared host) must not
 # collide with this one and fail the check for the wrong reason.
@@ -165,6 +248,10 @@ for values in "$chart_dir"/ci/*-values.yaml; do
   index=$((index + 1))
   container="tuwunel-ci-${run_id}-${index}"
   backup_container=""
+  restore_container=""
+  restored_container=""
+  livekit_container=""
+  jwt_container=""
   host_port=$(free_port $((18080 + index - 1)))
   work="${scratch_root}/tuwunel-runtime-${run_id}-${index}"
   rm -rf "$work"
@@ -266,10 +353,20 @@ elif init is not None:
 
 
 def env_pairs(container):
-    """The rendered env; every valueFrom gets the value a cluster would supply."""
+    """The rendered env; every valueFrom gets the value a cluster would supply.
+
+    A secretKeyRef is faked per key (`ci-<key>`), not with one shared string: an
+    envsubst run has to receive a real-looking, non-empty credential, or the
+    substituted config proves nothing about the chart's own mapping.
+    """
     pairs = []
     for entry in container.get("env") or []:
-        value = entry["value"] if "value" in entry else "ci-secret-value"
+        if "value" in entry:
+            value = entry["value"]
+        else:
+            ref = (entry.get("valueFrom") or {}).get("secretKeyRef") or {}
+            key = ref.get("key") or ref.get("name")
+            value = f"ci-{key}" if key else "ci-secret-value"
         pairs.append((entry["name"], "" if value is None else str(value)))
     return pairs
 
@@ -339,6 +436,7 @@ with open(os.path.join(work, "spec.sh"), "w") as handle:
     handle.write(f"CONFIG_DIR={quote(os.path.dirname(config_path))}\n")
     handle.write(f"CONFIG_FILE={quote(os.path.basename(config_path))}\n")
     handle.write(f"READY_PATH={quote(parts.path or '/')}\n")
+    handle.write(f"READY_SCHEME={quote(parts.scheme or 'http')}\n")
     handle.write(f"READY_URL={quote(url)}\n")
     handle.write(f"SERVICE_PORT={quote(str(parts.port or ''))}\n")
     handle.write(f"PROBE_KIND={quote(probe_kind)}\n")
@@ -373,15 +471,247 @@ if init is not None:
     with open(os.path.join(work, "config-template", config_key), "w") as handle:
         handle.write(config_map["data"][config_key])
 
+
+# ---- RTC: the LiveKit Deployment and, when this render carries one, the JWT
+# ---- service. Both are read from their own manifests, so an image, command,
+# ---- port or mount change is picked up instead of assumed.
+def deployment(suffix):
+    for doc in docs:
+        if doc.get("kind") == "Deployment" and \
+                str((doc.get("metadata") or {}).get("name", "")).endswith(suffix):
+            return doc
+    return None
+
+
+def first_container(spec, preferred):
+    boxes = spec.get("containers") or []
+    for box in boxes:
+        if box.get("name") == preferred:
+            return box
+    if not boxes:
+        die(f"the rendered {preferred} Deployment carries no container")
+    return boxes[0]
+
+
+def pod_user(pod_spec, box):
+    """The uid the API server would run the container with."""
+    merged = dict(pod_spec.get("securityContext") or {})
+    merged.update(box.get("securityContext") or {})
+    if merged.get("runAsUser") is None:
+        return ""
+    user = str(merged["runAsUser"])
+    if merged.get("runAsGroup") is not None:
+        user = f"{user}:{merged['runAsGroup']}"
+    return user
+
+
+def readiness(box, what):
+    """The rendered http readiness probe: path, resolved port, scheme."""
+    http = (box.get("readinessProbe") or {}).get("httpGet")
+    if not http:
+        die(f"{what} names no httpGet readinessProbe, so this gate cannot prove it serves")
+    path = str(http.get("path") or "/")
+    raw = http.get("port")
+    resolved = None
+    for entry in box.get("ports") or []:
+        if raw == entry.get("containerPort") or raw == entry.get("name"):
+            resolved = entry.get("containerPort")
+            break
+    if resolved is None:
+        if isinstance(raw, int) or str(raw).isdigit():
+            resolved = int(raw)
+        else:
+            die(f"{what}'s readinessProbe port {raw!r} matches no rendered container port")
+    scheme = str(http.get("scheme") or "HTTP").lower()
+    return path, int(resolved), scheme
+
+
+def write_env(path, pairs):
+    with open(path, "w") as handle:
+        for name, value in pairs:
+            handle.write(f"{name}={value}\n")
+
+
+rtc_lines = []
+livekit = deployment("-livekit")
+jwt = deployment("-jwt")
+lmain = jmain = None
+
+if livekit is not None:
+    lpod = livekit["spec"]["template"]["spec"]
+    lvolumes = {v["name"]: v for v in lpod.get("volumes") or []}
+    linit = lcm = lkey = ltemplate = None
+    for candidate in lpod.get("initContainers") or []:
+        for mount in candidate.get("volumeMounts") or []:
+            cm_name = ((lvolumes.get(mount["name"]) or {}).get("configMap") or {}).get("name")
+            if not cm_name:
+                continue
+            cm = next((d for d in docs if d.get("kind") == "ConfigMap"
+                       and d["metadata"]["name"] == cm_name), None)
+            keys = [k for k in ((cm or {}).get("data") or {}) if k.endswith((".yaml", ".yml"))]
+            if keys:
+                linit, lcm, lkey, ltemplate = candidate, cm, keys[0], mount["mountPath"]
+                break
+        if linit:
+            break
+    if linit is None:
+        die("the rendered LiveKit Deployment has no init container that mounts "
+            "the livekit.yaml ConfigMap: the pod would start without a config")
+
+    largs = [str(a) for a in linit.get("args") or []]
+    lpaths = re.findall(r"/[^\s\"'<>|]*\.ya?ml", " ".join(largs))
+    if len(lpaths) < 2:
+        die(f"cannot tell which config path the rendered LiveKit init container "
+            f"writes (args: {largs})")
+    linput, loutput = lpaths[0], lpaths[-1]
+    if os.path.dirname(linput) != ltemplate:
+        die(f"cannot line up the LiveKit config template: args say {linput}, "
+            f"the mounted ConfigMap says {ltemplate}")
+    if os.path.basename(linput) != lkey:
+        die(f"the LiveKit init container reads {linput}, the ConfigMap key is {lkey}")
+    if os.path.basename(loutput) != lkey:
+        die(f"the LiveKit init container writes {loutput}, the ConfigMap key is {lkey}")
+
+    lenv = env_pairs(linit)
+    lnames = [name for name, _ in lenv]
+    missing = [name for name in ("LIVEKIT_KEY", "LIVEKIT_SECRET") if name not in lnames]
+    empty = [name for name, value in lenv
+             if name in ("LIVEKIT_KEY", "LIVEKIT_SECRET") and not value]
+
+    lmain = first_container(lpod, "livekit")
+    lmain_args = [str(a) for a in lmain.get("args") or []]
+    lconfig_path = ""
+    for position, arg in enumerate(lmain_args):
+        if arg == "--config" and position + 1 < len(lmain_args):
+            lconfig_path = lmain_args[position + 1]
+        elif arg.startswith("--config="):
+            lconfig_path = arg.split("=", 1)[1]
+    if not lconfig_path:
+        die("the rendered LiveKit container names no --config path, so this gate "
+            "cannot mount the substituted livekit.yaml where it is read")
+    if lconfig_path != loutput:
+        die(f"the LiveKit init container writes {loutput} but the server reads "
+            f"{lconfig_path}: the rendered pod would not see its config")
+
+    lready_path, lready_port, lready_scheme = readiness(lmain, "the LiveKit container")
+    lports = []
+    for entry in lmain.get("ports") or []:
+        if entry.get("containerPort") is None:
+            continue
+        lports.append((str(entry.get("name") or ""), int(entry["containerPort"]),
+                       str(entry.get("protocol") or "TCP").upper()))
+    if lready_port not in [p[1] for p in lports]:
+        die(f"the LiveKit readinessProbe names port {lready_port}, which is not "
+            "a rendered container port")
+    tcp_ports = [p[1] for p in lports if p[2] != "UDP"]
+    if lready_port not in tcp_ports:
+        die(f"the LiveKit readinessProbe names port {lready_port}, which is not "
+            "a rendered TCP port")
+
+    os.makedirs(os.path.join(work, "rtc-livekit-template"), exist_ok=True)
+    write_env(os.path.join(work, "rtc-livekit-init.env"), lenv)
+    write_env(os.path.join(work, "rtc-livekit.env"), env_pairs(lmain))
+    with open(os.path.join(work, "rtc-livekit-template", lkey), "w") as handle:
+        handle.write(lcm["data"][lkey])
+
+    rtc_lines += [
+        "HAVE_LIVEKIT=1\n",
+        f"LIVEKIT_IMAGE={quote(str(lmain.get('image', '')))}\n",
+        f"LIVEKIT_HOST_NETWORK={'1' if lpod.get('hostNetwork') else '0'}\n",
+        f"LIVEKIT_READY_PATH={quote(lready_path)}\n",
+        f"LIVEKIT_READY_PORT={quote(str(lready_port))}\n",
+        f"LIVEKIT_READY_SCHEME={quote(lready_scheme)}\n",
+        sh_array("LIVEKIT_TCP_PORTS", tcp_ports),
+        sh_array("LIVEKIT_CMD", [str(c) for c in lmain.get("command") or []]),
+        sh_array("LIVEKIT_ARGS", [str(a) for a in lmain.get("args") or []]),
+        f"LIVEKIT_USER={quote(pod_user(lpod, lmain))}\n",
+        f"LIVEKIT_CONFIG_DIR={quote(os.path.dirname(loutput))}\n",
+        f"LIVEKIT_CONFIG_KEY={quote(os.path.basename(loutput))}\n",
+        f"LIVEKIT_INIT_IMAGE={quote(str(linit.get('image', '')))}\n",
+        f"LIVEKIT_INIT_TEMPLATE_DIR={quote(ltemplate)}\n",
+        f"LIVEKIT_INIT_OUT_DIR={quote(os.path.dirname(loutput))}\n",
+        f"LIVEKIT_INIT_USER={quote(pod_user(lpod, linit))}\n",
+        sh_array("LIVEKIT_INIT_CMD", [str(c) for c in linit.get("command") or []]),
+        sh_array("LIVEKIT_INIT_ARGS", largs),
+        f"LIVEKIT_MISSING_ENV={quote(' '.join(missing))}\n",
+        f"LIVEKIT_EMPTY_ENV={quote(' '.join(empty))}\n",
+    ]
+else:
+    rtc_lines += [
+        "HAVE_LIVEKIT=0\n",
+        "LIVEKIT_IMAGE=''\n",
+        "LIVEKIT_HOST_NETWORK=0\n",
+        "LIVEKIT_READY_PATH='/'\n",
+        "LIVEKIT_READY_PORT=''\n",
+        "LIVEKIT_READY_SCHEME='http'\n",
+        "LIVEKIT_TCP_PORTS=()\n",
+        "LIVEKIT_CMD=()\n",
+        "LIVEKIT_ARGS=()\n",
+        "LIVEKIT_USER=''\n",
+        "LIVEKIT_CONFIG_DIR=''\n",
+        "LIVEKIT_CONFIG_KEY=''\n",
+        "LIVEKIT_INIT_IMAGE=''\n",
+        "LIVEKIT_INIT_TEMPLATE_DIR=''\n",
+        "LIVEKIT_INIT_OUT_DIR=''\n",
+        "LIVEKIT_INIT_USER=''\n",
+        "LIVEKIT_INIT_CMD=()\n",
+        "LIVEKIT_INIT_ARGS=()\n",
+        "LIVEKIT_MISSING_ENV=''\n",
+        "LIVEKIT_EMPTY_ENV=''\n",
+    ]
+
+if jwt is not None:
+    jpod = jwt["spec"]["template"]["spec"]
+    jmain = first_container(jpod, "jwt-service")
+    jready_path, jready_port, jready_scheme = readiness(jmain, "the JWT service")
+    write_env(os.path.join(work, "rtc-jwt.env"), env_pairs(jmain))
+    rtc_lines += [
+        "HAVE_JWT=1\n",
+        f"JWT_IMAGE={quote(str(jmain.get('image', '')))}\n",
+        f"JWT_READY_PATH={quote(jready_path)}\n",
+        f"JWT_READY_PORT={quote(str(jready_port))}\n",
+        f"JWT_READY_SCHEME={quote(jready_scheme)}\n",
+        sh_array("JWT_CMD", [str(c) for c in jmain.get("command") or []]),
+        sh_array("JWT_ARGS", [str(a) for a in jmain.get("args") or []]),
+        f"JWT_USER={quote(pod_user(jpod, jmain))}\n",
+    ]
+else:
+    rtc_lines += [
+        "HAVE_JWT=0\n",
+        "JWT_IMAGE=''\n",
+        "JWT_READY_PATH='/healthz'\n",
+        "JWT_READY_PORT=''\n",
+        "JWT_READY_SCHEME='http'\n",
+        "JWT_CMD=()\n",
+        "JWT_ARGS=()\n",
+        "JWT_USER=''\n",
+    ]
+
+with open(os.path.join(work, "rtc.sh"), "w") as handle:
+    handle.write("".join(rtc_lines))
+
 print(f"     image  {main.get('image')}  user={run_as or 'image default'} "
       f"port={port} db={db_path}")
 print(f"     render config {config_path} (probe {probe_kind or 'none'}: "
       f"{' '.join(probe_cmd) or '-'}), ready {url}")
+if lmain is not None:
+    network = "host" if livekit["spec"]["template"]["spec"].get("hostNetwork") else "pod"
+    print(f"     rtc    livekit {lmain.get('image')} ({network} network, ready "
+          f"{lready_scheme} {lready_path}:{lready_port})"
+          + (f", jwt {jmain.get('image')}" if jmain is not None else ", no jwt deployment"))
 PY
 
   # shellcheck source=/dev/null
   . "$work/spec.sh"
+  # shellcheck source=/dev/null
+  . "$work/rtc.sh"
   image="$IMAGE"
+
+  ready_scheme="${READY_SCHEME:-http}"
+  case "$ready_scheme" in
+    http | https) ;;
+    *) fail "the helm test URL names an unsupported readiness scheme '$ready_scheme'" ;;
+  esac
 
   # 1. The init container exactly as rendered: same image, same command, same
   #    args, same env. It is what turns the ConfigMap template into the config
@@ -745,6 +1075,10 @@ PY
   #    readiness URL. A container that has already exited is a failure, not a
   #    slow start.
   deadline=$((SECONDS + ${RUNTIME_CHECK_TIMEOUT:-180}))
+  ready_tls=()
+  if [ "$ready_scheme" = "https" ] && [ "${RUNTIME_CHECK_INSECURE:-0}" = "1" ]; then
+    ready_tls=(--insecure)
+  fi
   health=""
   code=""
   while :; do
@@ -757,8 +1091,8 @@ PY
       fi
     fi
     if [ -z "$code" ]; then
-      got=$(curl -fsS -o /dev/null -w '%{http_code}' --max-time 3 \
-        "http://127.0.0.1:${host_port}${READY_PATH}" 2>/dev/null || true)
+      got=$(curl -fsS ${ready_tls[@]+"${ready_tls[@]}"} -o /dev/null -w '%{http_code}' --max-time 3 \
+        "${ready_scheme}://127.0.0.1:${host_port}${READY_PATH}" 2>/dev/null || true)
       if [ "$got" = "200" ]; then
         code="$got"
       fi
@@ -769,12 +1103,171 @@ PY
     if [ "$SECONDS" -ge "$deadline" ]; then
       hint="the readiness path never answered 200"
       [ -n "$code" ] && hint="the rendered probe command never exited 0"
+      if [ -z "$code" ] && [ "$ready_scheme" = "https" ] && [ "${RUNTIME_CHECK_INSECURE:-0}" != "1" ]; then
+        hint="$hint (the URL scheme is https and RUNTIME_CHECK_INSECURE=1 is not set, so a self-signed test endpoint cannot be verified)"
+      fi
       fail "$hint within ${RUNTIME_CHECK_TIMEOUT:-180}s"
     fi
     sleep 1
   done
 
-  # 5. The online-backup path, only for a config that turns it on: the rendered
+  # 6. The RTC pods, only when this render carries them: the LiveKit config init
+  #    container has to turn the ConfigMap template into a livekit.yaml with no
+  #    placeholder and no empty credential left, and both RTC images have to
+  #    serve their rendered readiness probes. This is the leg that sees a
+  #    credential mapping the old gate never executed.
+  if [ "$HAVE_LIVEKIT" = "1" ]; then
+    if [ -n "$LIVEKIT_MISSING_ENV" ]; then
+      fail "the rendered LiveKit init container env does not set $LIVEKIT_MISSING_ENV: the livekit.yaml credential placeholders would be substituted with nothing"
+    fi
+    if [ -n "$LIVEKIT_EMPTY_ENV" ]; then
+      fail "the rendered LiveKit init container env leaves $LIVEKIT_EMPTY_ENV empty: the livekit.yaml credential placeholders would be substituted with nothing"
+    fi
+
+    mkdir -p "$work/rtc-livekit-config"
+    chmod 777 "$work/rtc-livekit-config" "$work/rtc-livekit-template"
+
+    echo "     rtc    init $LIVEKIT_INIT_IMAGE ${LIVEKIT_INIT_CMD[*]:-} ${LIVEKIT_INIT_ARGS[*]:-}"
+    livekit_init_entrypoint=()
+    livekit_init_argv=()
+    if [ "${#LIVEKIT_INIT_CMD[@]}" -gt 0 ]; then
+      livekit_init_entrypoint=(--entrypoint "${LIVEKIT_INIT_CMD[0]}")
+      i=1
+      while [ "$i" -lt "${#LIVEKIT_INIT_CMD[@]}" ]; do
+        livekit_init_argv+=("${LIVEKIT_INIT_CMD[$i]}")
+        i=$((i + 1))
+      done
+    fi
+    livekit_init_argv+=( ${LIVEKIT_INIT_ARGS[@]+"${LIVEKIT_INIT_ARGS[@]}"} )
+    livekit_init_user=()
+    if [ -n "$LIVEKIT_INIT_USER" ]; then
+      livekit_init_user=(--user "$LIVEKIT_INIT_USER")
+    fi
+
+    docker run --rm ${platform_args[@]+"${platform_args[@]}"} \
+      ${livekit_init_user[@]+"${livekit_init_user[@]}"} \
+      ${livekit_init_entrypoint[@]+"${livekit_init_entrypoint[@]}"} \
+      -v "$work/rtc-livekit-template:${LIVEKIT_INIT_TEMPLATE_DIR}:ro" \
+      -v "$work/rtc-livekit-config:${LIVEKIT_INIT_OUT_DIR}" \
+      --env-file "$work/rtc-livekit-init.env" \
+      "$LIVEKIT_INIT_IMAGE" ${livekit_init_argv[@]+"${livekit_init_argv[@]}"} \
+      || fail "the rendered LiveKit config init container ($LIVEKIT_INIT_IMAGE) failed"
+
+    livekit_config="$work/rtc-livekit-config/$LIVEKIT_CONFIG_KEY"
+    [ -f "$livekit_config" ] \
+      || fail "the rendered LiveKit init container produced no $LIVEKIT_CONFIG_KEY under $LIVEKIT_INIT_OUT_DIR"
+    if grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "$livekit_config" \
+        > "$work/rtc-livekit-placeholders"; then
+      fail "the substituted livekit.yaml still contains unresolved placeholder(s): $(sort -u "$work/rtc-livekit-placeholders" | tr '\n' ' ')"
+    fi
+
+    # The pod-mode ports are published on loopback so the readiness probe can
+    # talk to the container; UDP media is deliberately not published or probed.
+    livekit_net=()
+    livekit_publish=()
+    livekit_probe_port=""
+    if [ "$LIVEKIT_HOST_NETWORK" = "1" ]; then
+      livekit_net=(--network host)
+      livekit_probe_port="$LIVEKIT_READY_PORT"
+    else
+      next_rtc_port=$((19080 + index * 20))
+      for rtc_port in ${LIVEKIT_TCP_PORTS[@]+"${LIVEKIT_TCP_PORTS[@]}"}; do
+        host_rtc_port=$(free_port "$next_rtc_port")
+        next_rtc_port=$((host_rtc_port + 1))
+        livekit_publish+=(-p "127.0.0.1:${host_rtc_port}:${rtc_port}")
+        if [ "$rtc_port" = "$LIVEKIT_READY_PORT" ]; then
+          livekit_probe_port="$host_rtc_port"
+        fi
+      done
+      [ -n "$livekit_probe_port" ] \
+        || fail "the LiveKit readiness probe names port $LIVEKIT_READY_PORT, which is not a rendered TCP port"
+    fi
+
+    livekit_entrypoint=()
+    livekit_argv=()
+    if [ "${#LIVEKIT_CMD[@]}" -gt 0 ]; then
+      livekit_entrypoint=(--entrypoint "${LIVEKIT_CMD[0]}")
+      i=1
+      while [ "$i" -lt "${#LIVEKIT_CMD[@]}" ]; do
+        livekit_argv+=("${LIVEKIT_CMD[$i]}")
+        i=$((i + 1))
+      done
+    fi
+    livekit_argv+=( ${LIVEKIT_ARGS[@]+"${LIVEKIT_ARGS[@]}"} )
+    livekit_user=()
+    if [ -n "$LIVEKIT_USER" ]; then
+      livekit_user=(--user "$LIVEKIT_USER")
+    fi
+    livekit_env_args=()
+    if [ -s "$work/rtc-livekit.env" ]; then
+      livekit_env_args=(--env-file "$work/rtc-livekit.env")
+    fi
+
+    livekit_container="${container}-livekit"
+    docker run -d --name "$livekit_container" \
+      ${platform_args[@]+"${platform_args[@]}"} \
+      ${livekit_user[@]+"${livekit_user[@]}"} \
+      ${livekit_net[@]+"${livekit_net[@]}"} \
+      --read-only --tmpfs /tmp:rw,mode=1777 \
+      -v "$work/rtc-livekit-config:${LIVEKIT_CONFIG_DIR}:ro" \
+      ${livekit_publish[@]+"${livekit_publish[@]}"} \
+      ${livekit_env_args[@]+"${livekit_env_args[@]}"} \
+      ${livekit_entrypoint[@]+"${livekit_entrypoint[@]}"} \
+      "$LIVEKIT_IMAGE" ${livekit_argv[@]+"${livekit_argv[@]}"} >/dev/null \
+      || fail "the rendered LiveKit container could not be started from $LIVEKIT_IMAGE"
+
+    echo "     rtc    livekit $LIVEKIT_IMAGE (ready ${LIVEKIT_READY_SCHEME}://127.0.0.1:${livekit_probe_port}${LIVEKIT_READY_PATH})"
+    wait_http "the LiveKit server" "$livekit_container" \
+      "$LIVEKIT_READY_SCHEME" "$livekit_probe_port" "$LIVEKIT_READY_PATH"
+
+    # A host-network LiveKit holds a fixed node port; remove it now so the next
+    # fixture can start its own.
+    docker rm -f "$livekit_container" >/dev/null
+    livekit_container=""
+  fi
+
+  if [ "$HAVE_JWT" = "1" ]; then
+    jwt_entrypoint=()
+    jwt_argv=()
+    if [ "${#JWT_CMD[@]}" -gt 0 ]; then
+      jwt_entrypoint=(--entrypoint "${JWT_CMD[0]}")
+      i=1
+      while [ "$i" -lt "${#JWT_CMD[@]}" ]; do
+        jwt_argv+=("${JWT_CMD[$i]}")
+        i=$((i + 1))
+      done
+    fi
+    jwt_argv+=( ${JWT_ARGS[@]+"${JWT_ARGS[@]}"} )
+    jwt_user=()
+    if [ -n "$JWT_USER" ]; then
+      jwt_user=(--user "$JWT_USER")
+    fi
+    jwt_env_args=()
+    if [ -s "$work/rtc-jwt.env" ]; then
+      jwt_env_args=(--env-file "$work/rtc-jwt.env")
+    fi
+    jwt_host_port=$(free_port $((21080 + index * 10)))
+
+    jwt_container="${container}-jwt"
+    docker run -d --name "$jwt_container" \
+      ${platform_args[@]+"${platform_args[@]}"} \
+      ${jwt_user[@]+"${jwt_user[@]}"} \
+      --read-only --tmpfs /tmp:rw,mode=1777 \
+      ${jwt_env_args[@]+"${jwt_env_args[@]}"} \
+      -p "127.0.0.1:${jwt_host_port}:${JWT_READY_PORT}" \
+      ${jwt_entrypoint[@]+"${jwt_entrypoint[@]}"} \
+      "$JWT_IMAGE" ${jwt_argv[@]+"${jwt_argv[@]}"} >/dev/null \
+      || fail "the rendered JWT container could not be started from $JWT_IMAGE"
+
+    echo "     rtc    jwt $JWT_IMAGE (ready ${JWT_READY_SCHEME}://127.0.0.1:${jwt_host_port}${JWT_READY_PATH})"
+    wait_http "the JWT service" "$jwt_container" \
+      "$JWT_READY_SCHEME" "$jwt_host_port" "$JWT_READY_PATH"
+
+    docker rm -f "$jwt_container" >/dev/null
+    jwt_container=""
+  fi
+
+  # 7. The online-backup path, only for a config that turns it on: the rendered
   #    sidecar when its schedule fires inside the wait window, otherwise the
   #    crontab's own command once.
   backup_evidence=""
@@ -861,6 +1354,90 @@ PY
     fi
     backup_evidence=$(docker logs "$container" 2>&1 | grep -o 'Created database backup.*' | tail -1 || true)
     echo "     backup ok after $((SECONDS - backup_start))s: ${backup_evidence:-a backup repository exists under $BACKUP_PATH}"
+
+    # 8. The documented restore drill, on the backup that just appeared: a
+    #    one-shot server with the rendered image, entrypoint, user, env and
+    #    config, the backup repository read-write, and a fresh database path in
+    #    place of the live tmpfs. It restores the newest backup, exits because
+    #    of `--execute`, and has to log `Restored database backup`.
+    restore_db="$work/restore-db"
+    mkdir -p "$restore_db"
+    chmod 777 "$restore_db"
+    restore_container="${container}-restore"
+    echo "     restore $BACKUP_PATH -> $DB_PATH (fresh $restore_db; the live server keeps its own)"
+    docker run -d --name "$restore_container" \
+      ${main_entrypoint[@]+"${main_entrypoint[@]}"} \
+      ${main_user[@]+"${main_user[@]}"} \
+      --read-only --tmpfs /tmp:rw,mode=1777 \
+      --env-file "$work/env.list" \
+      -v "$work/substituted:${CONFIG_DIR}:ro" \
+      -v "$restore_db:${DB_PATH}" \
+      ${backup_mount[@]+"${backup_mount[@]}"} \
+      "$image" --restore-backup --maintenance --execute "server shutdown" >/dev/null \
+      || fail "the restore container could not be started from $image"
+
+    restore_start=$SECONDS
+    while [ "$(docker inspect -f '{{.State.Running}}' "$restore_container")" = "true" ]; do
+      [ $((SECONDS - restore_start)) -lt "${RUNTIME_CHECK_TIMEOUT:-180}" ] \
+        || fail "the restore container was still running after ${RUNTIME_CHECK_TIMEOUT:-180}s (a missing --execute leaves the server in maintenance mode)"
+      sleep 1
+    done
+    restore_rc=$(docker inspect -f '{{.State.ExitCode}}' "$restore_container")
+    [ "$restore_rc" = "0" ] \
+      || fail "the restore container exited $restore_rc instead of 0"
+    restore_evidence=$(docker logs "$restore_container" 2>&1 | grep -o 'Restored database backup.*' | tail -1 || true)
+    [ -n "$restore_evidence" ] \
+      || fail "the restore container exited 0 but logged no 'Restored database backup' line"
+    docker rm -f "$restore_container" >/dev/null
+    restore_container=""
+    echo "     restore ok after $((SECONDS - restore_start))s: $restore_evidence"
+
+    # The restored files have to be a readable database: a normal start with the
+    # same image, entrypoint, user, env and config but $restore_db at the
+    # database path must pass the rendered probe and readiness URL.
+    restored_container="${container}-restored"
+    restored_port=$(free_port $((host_port + 10)))
+    restored_started=""
+    for _ in 1 2 3 4 5; do
+      if run_err=$(docker run -d --name "$restored_container" \
+          ${main_entrypoint[@]+"${main_entrypoint[@]}"} \
+          ${main_user[@]+"${main_user[@]}"} \
+          --read-only --tmpfs /tmp:rw,mode=1777 \
+          --env-file "$work/env.list" \
+          -v "$work/substituted:${CONFIG_DIR}:ro" \
+          -v "$restore_db:${DB_PATH}" \
+          ${backup_mount[@]+"${backup_mount[@]}"} \
+          -p "127.0.0.1:${restored_port}:${MAIN_PORT}" \
+          "$image" ${main_argv[@]+"${main_argv[@]}"} 2>&1 >/dev/null); then
+        restored_started=1
+        break
+      fi
+      case "$run_err" in
+        *"port is already allocated"* | *"address already in use"*)
+          docker rm -f "$restored_container" >/dev/null 2>&1 || true
+          restored_port=$(free_port $((restored_port + 1)))
+          ;;
+        *) break ;;
+      esac
+    done
+    [ -n "$restored_started" ] \
+      || fail "the restored server could not be started: ${run_err:-docker run failed}"
+
+    if [ "${#PROBE_CMD[@]}" -gt 0 ]; then
+      restored_deadline=$((SECONDS + ${RUNTIME_CHECK_TIMEOUT:-180}))
+      while ! docker exec "$restored_container" ${PROBE_CMD[@]+"${PROBE_CMD[@]}"} >/dev/null 2>&1; do
+        if [ "$(docker inspect -f '{{.State.Running}}' "$restored_container")" != "true" ]; then
+          fail "the restored server exited on its own (exit code $(docker inspect -f '{{.State.ExitCode}}' "$restored_container")) instead of serving"
+        fi
+        [ "$SECONDS" -lt "$restored_deadline" ] \
+          || fail "the rendered probe command never exited 0 on the restored server within ${RUNTIME_CHECK_TIMEOUT:-180}s"
+        sleep 1
+      done
+    fi
+    echo "     restored server serves $ready_scheme://127.0.0.1:${restored_port}${READY_PATH} (probe [${PROBE_CMD[*]:-none}])"
+    wait_http "the restored server" "$restored_container" "$ready_scheme" "$restored_port" "$READY_PATH"
+    docker rm -f "$restored_container" >/dev/null
+    restored_container=""
   elif [ -n "$BACKUP_SKIP" ]; then
     echo "     backup skipped: $BACKUP_SKIP"
   fi

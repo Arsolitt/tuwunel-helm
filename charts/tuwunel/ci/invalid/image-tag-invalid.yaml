@@ -1,0 +1,7 @@
+# MUST be rejected: the tag is rendered verbatim after the ':' separator, and a
+# colon or whitespace in it makes the reference invalid (the kubelet refuses it
+# with InvalidImageName). A templated tag stays legal.
+server_name: matrix.ci.example
+
+image:
+  tag: "v1: bad"

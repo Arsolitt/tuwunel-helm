@@ -8,9 +8,9 @@
 
 ## Checklist
 
-- [ ] `helm lint --strict charts/tuwunel` passes
-- [ ] Every scenario still renders:
-      `for f in charts/tuwunel/ci/*-values.yaml; do helm template ci charts/tuwunel -f "$f" > /dev/null || exit 1; done`
+- [ ] `helm lint --strict --set server_name=matrix.ci.example charts/tuwunel` passes
+- [ ] Every scenario and render-only fixture still renders:
+      `for f in charts/tuwunel/ci/*-values.yaml charts/tuwunel/ci/render-only/*.yaml; do helm template ci charts/tuwunel -f "$f" > /dev/null || exit 1; done`
 - [ ] `hack/runtime-check.sh` passes (starts the real image for every scenario
       and probes the readiness path - needs docker)
 - [ ] New or changed values are covered by `charts/tuwunel/values.schema.json`

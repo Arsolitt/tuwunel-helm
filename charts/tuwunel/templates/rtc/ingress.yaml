@@ -1,6 +1,6 @@
 {{- if and .Values.rtc.enabled .Values.rtc.ingress.enabled -}}
 {{- $fullName := include "tuwunel.fullname" . -}}
-{{- $class := .Values.rtc.ingress.class | default .Values.ingress.class -}}
+{{- $class := .Values.rtc.ingress.class | default .Values.ingress.class | default "" -}}
 {{- $jwtPaths := list "/get_token" "/sfu/get" "/healthz" "/delegate_delayed_leave" "/sfu_webhook" -}}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -9,16 +9,23 @@ metadata:
   labels:
     {{- include "tuwunel.labels" . | nindent 4 }}
     app.kubernetes.io/component: rtc-ingress
+  {{- /* These keys only mean something to ingress-nginx; other controllers
+         ignore or reject them, and an empty class is the cluster default, whose
+         name is unknown here. User annotations below are class-independent. */}}
+  {{- if or (eq $class "nginx") .Values.rtc.ingress.annotations }}
   annotations:
+    {{- if eq $class "nginx" }}
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
     nginx.ingress.kubernetes.io/websocket-services: {{ $fullName }}-livekit
     # WebRTC signalling and the SFU websocket are long-lived; buffering them
     # adds latency to every call setup.
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    {{- end }}
     {{- with .Values.rtc.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- end }}
 spec:
   {{- if $class }}
   ingressClassName: {{ $class | quote }}

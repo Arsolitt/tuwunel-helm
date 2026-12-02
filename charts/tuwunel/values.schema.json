@@ -12,7 +12,14 @@
     "ingress",
     "persistence",
     "resources",
-    "rtc"
+    "rtc",
+    "probes",
+    "backup",
+    "gateway",
+    "serviceAccount",
+    "podDisruptionBudget",
+    "networkPolicy",
+    "metrics"
   ],
   "definitions": {
     "quantity": {
@@ -25,6 +32,32 @@
         {
           "type": "string",
           "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"
+        }
+      ]
+    },
+    "ipAddress": {
+      "description": "An IPv4 or IPv6 literal, as the Kubernetes API accepts it for Service fields.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$"
+        },
+        {
+          "type": "string",
+          "pattern": "^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$"
+        }
+      ]
+    },
+    "cidr": {
+      "description": "An IPv4 or IPv6 CIDR block, as the Kubernetes API accepts it for Service source ranges.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/([0-9]|[12][0-9]|3[0-2])$"
+        },
+        {
+          "type": "string",
+          "pattern": "^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$"
         }
       ]
     },
@@ -72,10 +105,18 @@
         }
       }
     },
-    "imageSpec": {
+    "templatedImageSpec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "tag"],
+      "required": ["repository"],
+      "anyOf": [
+        {
+          "required": ["tag"]
+        },
+        {
+          "required": ["digest"]
+        }
+      ],
       "properties": {
         "repository": {
           "type": "string",
@@ -84,7 +125,47 @@
         "tag": {
           "type": ["string", "number"],
           "minLength": 1,
-          "description": "Rendered verbatim after the ':' separator, so it cannot be empty (an empty tag renders 'name:', which the kubelet refuses as InvalidImageName); the main tuwunel image tag additionally goes through tpl()."
+          "pattern": "^(\\{\\{[^}]*\\}\\}|[A-Za-z0-9_][A-Za-z0-9._-]{0,127})$",
+          "description": "Rendered verbatim after the ':' separator, so it cannot be empty (an empty tag renders 'name:', which the kubelet refuses as InvalidImageName) and has to be a legal image tag. A templated tag such as '{{ .Chart.AppVersion }}' is accepted for the main image, whose tag goes through tpl()."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Optional image digest, rendered instead of the tag when set. A non-empty digest makes tag optional; it must be a sha256 digest, so an empty or malformed value cannot silently fall back to ':latest'."
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      }
+    },
+    "imageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "anyOf": [
+        {
+          "required": ["tag"]
+        },
+        {
+          "required": ["digest"]
+        }
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": ["string", "number"],
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+          "description": "Rendered verbatim after the ':' separator, so it cannot be empty (an empty tag renders 'name:', which the kubelet refuses as InvalidImageName) and has to be a legal image tag. This image's tag is not passed through tpl(), so a '{{...}}' tag is refused instead of rendered literally."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Optional image digest, rendered instead of the tag when set. A non-empty digest makes tag optional; it must be a sha256 digest, so an empty or malformed value cannot silently fall back to ':latest'."
         },
         "pullPolicy": {
           "type": "string",
@@ -212,7 +293,9 @@
           }
         },
         "hostnames": {
+          "description": "Extra hostnames for the homeserver route. server_name is added only when includeServerName is true, plus the delegated domain when configured; the rendered list is guarded by the templates.",
           "type": "array",
+          "maxItems": 16,
           "items": {
             "type": "string",
             "minLength": 1
@@ -357,6 +440,10 @@
         "existingClaim": {
           "type": "string"
         },
+        "retain": {
+          "description": "Keep the backup claim Helm creates: renders helm.sh/resource-policy: keep so the backups survive a release uninstall. Disabling backup.enabled, setting existingClaim, or renaming the release through fullnameOverride/nameOverride changes which claim is mounted and strands the previous one.",
+          "type": "boolean"
+        },
         "storageClass": {
           "type": "string"
         },
@@ -382,7 +469,7 @@
           "type": "boolean"
         },
         "schedule": {
-          "description": "Five-field cron expression for the sidecar that signals the server with SIGUSR2.",
+          "description": "Five whitespace-separated cron fields for the sidecar that signals the server with SIGUSR2. The schema only checks the field count; the template performs the full cron validation (ranges, names and steps).",
           "type": "string",
           "pattern": "^\\s*\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s*$"
         },
@@ -426,7 +513,7 @@
     },
     "image": {
       "description": "Main tuwunel image. Its tag is rendered through tpl(), so it may reference other values.",
-      "$ref": "#/definitions/imageSpec"
+      "$ref": "#/definitions/templatedImageSpec"
     },
     "initContainer": {
       "type": "object",
@@ -460,6 +547,25 @@
             "type": "string",
             "minLength": 1
           }
+        }
+      }
+    },
+    "serviceAccount": {
+      "description": "Service account for the chart's pods. With create: true an empty name uses the release fullname; with create: false an empty name means the namespace default account, and a non-empty one has to name an existing ServiceAccount.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        },
+        "automountServiceAccountToken": {
+          "description": "Mount an API token into the pods. The chart default is false: the workloads do not call the API server, so a token would only be a credential for an attacker in a pod.",
+          "type": "boolean"
         }
       }
     },
@@ -507,9 +613,20 @@
               "type": "boolean"
             },
             "log": {
-              "description": "Log level: trace, debug, info, warn, error.",
-              "type": "string",
-              "minLength": 1
+              "description": "Log level: trace, debug, info, warn, error, or a tracing-subscriber directive list such as \"info,tuwunel=debug\".",
+              "oneOf": [
+                {
+                  "enum": ["trace", "debug", "info", "warn", "error"]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_:.-]+=(trace|debug|info|warn|error|off)(,[a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)*$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_:.-]+,([a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)(,[a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)*$"
+                }
+              ]
             },
             "ip_source": {
               "description": "Where the client IP comes from behind a proxy. A misspelled value makes every request fail with 500 M_UNKNOWN on a header-based source (or silently mis-attribute every IP), so the accepted set is pinned to upstream's.",
@@ -674,39 +791,52 @@
           "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
         },
         "clusterIP": {
-          "description": "'None' makes the Service headless (the stable per-pod DNS the StatefulSet needs) and is only accepted on a ClusterIP Service; an address pins the VIP. On LoadBalancer/NodePort, 'None' or an empty string means the cluster allocates one - the field is then omitted.",
-          "type": "string"
+          "description": "'None' makes the Service headless (the stable per-pod DNS the StatefulSet needs) and is only accepted on a ClusterIP Service; an address pins the VIP. On LoadBalancer/NodePort, 'None' or an empty string means the cluster allocates one - the field is then omitted. Anything else has to be an IPv4 or IPv6 literal, which is what the API server accepts.",
+          "type": "string",
+          "anyOf": [
+            {
+              "enum": ["", "None"]
+            },
+            {
+              "$ref": "#/definitions/ipAddress"
+            }
+          ]
         },
         "port": {
-          "description": "The chart's single port: rendered into the Service, the Ingress backends, the container port and TUWUNEL_PORT. Both 8080 and \"8080\" are accepted.",
+          "description": "The chart's single port: rendered into the Service, the Ingress backends, the container port and TUWUNEL_PORT. Both 8080 and \"8080\" are accepted, and both have to be in 1024-65535: a privileged port needs capabilities the chart does not grant.",
           "oneOf": [
             {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 1024,
               "maximum": 65535
             },
             {
               "type": "string",
-              "pattern": "^[0-9]{1,5}$"
+              "pattern": "^(102[4-9]|10[3-9][0-9]|1[1-9][0-9]{2}|[2-9][0-9]{3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
             }
           ]
         },
         "externalIPs": {
+          "description": "Additional IPs at which the Service is exposed. Each has to be an IPv4 or IPv6 literal.",
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
+            "$ref": "#/definitions/ipAddress"
           }
         },
         "loadBalancerIP": {
+          "description": "Deprecated upstream; the cloud controller ignores it when loadBalancerClass is set. Prefer loadBalancerClass on new installs.",
           "type": "string"
         },
         "loadBalancerSourceRanges": {
+          "description": "Source CIDRs the load balancer admits (LoadBalancer only). Each has to be an IPv4 or IPv6 CIDR block.",
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
+            "$ref": "#/definitions/cidr"
           }
+        },
+        "loadBalancerClass": {
+          "description": "LoadBalancer implementation (Kubernetes 1.24+). Empty uses the cluster default provider; the newer field replacing loadBalancerIP.",
+          "type": "string"
         }
       }
     },
@@ -731,6 +861,10 @@
             },
             "existingClaim": {
               "type": "string"
+            },
+            "retain": {
+              "description": "Keep the claim Helm creates: renders helm.sh/resource-policy: keep so the volume survives a release uninstall. Disabling persistence.data.enabled, setting existingClaim, or renaming the release through fullnameOverride/nameOverride changes which claim is mounted and strands the previous one.",
+              "type": "boolean"
             },
             "storageClass": {
               "description": "Chart-wide rule: unset or \"\" leaves storageClassName out (the default provisioner decides), \"-\" renders storageClassName: \"\" (bind a pre-created PV), anything else is quoted.",
@@ -766,10 +900,115 @@
       "type": "object",
       "additionalProperties": true
     },
-    "rtc": {
+    "podDisruptionBudget": {
+      "description": "Pod disruption budget for the tuwunel pods. Disabled by default; a one-replica StatefulSet cannot satisfy minAvailable while a node drains. A template refuses minAvailable and maxUnavailable being set together.",
       "type": "object",
       "additionalProperties": false,
       "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minAvailable": {
+          "description": "Pods that have to stay available: a non-negative integer or a percentage string from 0% to 100% (an empty string means unset). Set it or maxUnavailable, not both.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": ""
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2})%$"
+            }
+          ]
+        },
+        "maxUnavailable": {
+          "description": "Pods that may be unavailable: a non-negative integer or a percentage string from 0% to 100% (an empty string means unset). Set it or minAvailable, not both.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": ""
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2})%$"
+            }
+          ]
+        }
+      }
+    },
+    "networkPolicy": {
+      "description": "Network policy for the chart's pods. Disabled by default; ingress and egress are raw NetworkPolicy rule objects, passed through with toYaml.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "egress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "metrics": {
+      "description": "Metrics scraping through a Prometheus Operator ServiceMonitor. Disabled by default: it needs the monitoring.coreos.com CRDs in the cluster.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceMonitor"],
+      "properties": {
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "port"],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "port": {
+              "description": "TCP port LiveKit serves Prometheus metrics on; injected as prometheus.port and exposed as the metrics Service port when serviceMonitor.enabled is true.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "interval": {
+              "description": "Scrape interval, a Prometheus duration (for example 30s or 1m).",
+              "type": "string",
+              "pattern": "^([0-9]+(ms|s|m|h))+$"
+            },
+            "scrapeTimeout": {
+              "description": "Per-scrape timeout, a Prometheus duration (for example 10s or 1m).",
+              "type": "string",
+              "pattern": "^([0-9]+(ms|s|m|h))+$"
+            },
+            "labels": {
+              "$ref": "#/definitions/stringMap"
+            }
+          }
+        }
+      }
+    },
+    "rtc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "native", "livekit"],
       "if": {
         "properties": {
           "enabled": {
@@ -813,6 +1052,7 @@
           "description": "LiveKit media server. Shares the sidecar shape with rtc.jwt plus LiveKit-specific settings.",
           "type": "object",
           "additionalProperties": false,
+          "required": ["podSecurityContext", "securityContext"],
           "properties": {
             "image": {
               "$ref": "#/definitions/imageSpec"
@@ -846,6 +1086,16 @@
               "type": "object",
               "additionalProperties": true
             },
+            "podSecurityContext": {
+              "description": "Pod-level security context for LiveKit. The chart default makes the pod non-root with a RuntimeDefault seccomp profile; extra fields are allowed for clusters that need a different uid or gid.",
+              "type": "object",
+              "additionalProperties": true
+            },
+            "securityContext": {
+              "description": "Container-level security context for LiveKit. The chart default drops all capabilities, forbids privilege escalation and makes the root filesystem read-only; override it only when LiveKit's own TURN needs a privileged port.",
+              "type": "object",
+              "additionalProperties": true
+            },
             "networkMode": {
               "description": "hostNetwork shares the node's network namespace (fixed ports, a UDP range is fine); pod routes media through rtc.livekit.service, which can only forward the single config.rtc.udp_port.",
               "type": "string",
@@ -872,21 +1122,60 @@
                   "enum": ["Cluster", "Local"]
                 },
                 "loadBalancerIP": {
+                  "description": "Deprecated upstream; the cloud controller ignores it when loadBalancerClass is set. Prefer loadBalancerClass.",
                   "type": "string"
                 },
                 "loadBalancerSourceRanges": {
+                  "description": "Source CIDRs the load balancer admits. Each has to be an IPv4 or IPv6 CIDR block.",
                   "type": "array",
                   "items": {
-                    "type": "string",
-                    "minLength": 1
+                    "$ref": "#/definitions/cidr"
                   }
+                },
+                "loadBalancerClass": {
+                  "description": "LoadBalancer implementation (Kubernetes 1.24+). Empty uses the cluster default provider.",
+                  "type": "string"
                 }
               }
             },
             "config": {
-              "description": "Rendered verbatim into livekit.yaml; any LiveKit configuration key is accepted here. The chart adds keys (keys, room.auto_create, webhook.*) that the JWT pairing needs, only when they are absent.",
+              "description": "Rendered verbatim into livekit.yaml; any LiveKit configuration key is accepted here. The chart adds keys (keys, room.auto_create, webhook.*) that the JWT pairing needs, only when they are absent. The port keys are pinned so a value that would render an unroutable or out-of-range listener is refused; the template owns the cross-field rules the schema cannot express.",
               "type": "object",
-              "additionalProperties": true
+              "additionalProperties": true,
+              "properties": {
+                "port": {
+                  "description": "LiveKit HTTP listener port.",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "rtc": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "tcp_port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "udp_port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "port_range_start": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "port_range_end": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  }
+                }
+              }
             }
           }
         }

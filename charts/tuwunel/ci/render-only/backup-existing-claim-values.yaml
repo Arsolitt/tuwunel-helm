@@ -1,0 +1,11 @@
+# Render-only: online backups on an existing PersistentVolumeClaim.
+#
+# backup.enabled mounts the backup volume and injects the backup config;
+# backup.existingClaim replaces the claim the chart would create. The runtime
+# job cannot start this fixture (there is no claim to mount in docker), so it is
+# rendered and schema-validated only.
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  existingClaim: ci-backup

@@ -18,7 +18,7 @@
 
 `server_name` is the Matrix identity of the deployment, not a hostname you can rename. It is the domain part of every user and room ID the server creates — `@steve:example.com` — which is exactly what the chart's own comment in `values.yaml` describes, and why it recommends the apex domain. The rest of the exposure story (which host answers HTTP) is separate and can be delegated; the identity cannot.
 
-> **Warning:** The chart's default is the placeholder `yourdomain.com`, and a values file that never overrides it renders successfully. An install that goes to production on the default registers users on `yourdomain.com`. Set `server_name` before the first install — see [Installing the chart](./installation.md).
+> **Warning:** `server_name` has no default to fall back on: `charts/tuwunel/values.yaml` ships `server_name: ""`, and the schema rejects it. A values file that never sets the key cannot be installed at all, so point it at the domain the deployment should be known by before the first install — see [Installing the chart](./installation.md).
 
 The value is frozen for the lifetime of the database. Upstream's generated configuration file says so next to the key:
 
@@ -46,10 +46,11 @@ The schema itself rejects a missing or malformed value before any template runs:
 
 | Values | Result |
 |---|---|
-| `server_name` omitted | chart default `yourdomain.com` is used; the render succeeds |
+| `server_name` omitted | `at '/server_name': minLength: got 0, want 1` — the chart's own `server_name: ""` is merged in, so the key is present and empty |
 | `server_name: ""` | `at '/server_name': minLength: got 0, want 1` |
 | `server_name: null` | `at '': missing property 'server_name'` |
 | `server_name: 123` | `at '/server_name': got number, want string` |
+| `server_name: "*.example.com"` | accepted by the schema; an Ingress/Gateway render refuses it (`server_name must not be a wildcard hostname`) — a wildcard is valid only in `ingress.extraHosts` or `gateway.hostnames` |
 
 ### Relationship to the ingress host
 
@@ -58,6 +59,17 @@ Everything the chart exposes is host-derived from `server_name` (plus any delega
 - With an Ingress, the rule `host` is `server_name` and — without delegation — its path set is `ingress.path` (default `/`); once `well_known.server` is set, that host keeps only the narrowed pair of prefixes described below.
 - With Gateway API, the `HTTPRoute` lists `server_name` among its `hostnames`.
 - TLS must cover that name, and DNS must point it at the ingress or Gateway — the chart renders neither. See [Exposing the homeserver with Ingress](./ingress.md) or [Gateway API](./gateway-api.md).
+
+The host fields are not the identity verbatim: `server_name` may carry a Matrix port
+(`matrix.example.com:8448`), and the chart strips it for the Ingress rule, the TLS host and the
+`HTTPRoute` hostname while `TUWUNEL_SERVER_NAME` and `config.toml` keep the configured value. The same
+helper validates every host it renders — lowercase RFC 1123 name, no scheme, no IP literal, no
+trailing dot — and quotes it; a wildcard is accepted only in `ingress.extraHosts`/`gateway.hostnames`,
+never in `server_name`, the delegated domain or `rtc.domain`. The qualifier is *renders*: with
+`includeServerName: false` the apex host is dropped from every host field, so `server_name` is not
+validated as one — a legal Matrix name that is not a DNS hostname, such as an IPv6 literal, is
+accepted and reaches only `TUWUNEL_SERVER_NAME` and `config.toml`. See [Exposing the homeserver with
+Ingress](./ingress.md#what-the-chart-renders) for the exact failures.
 
 Without delegation the server name *is* the host clients and remote servers reach. With delegation, the server name stays the identity and the traffic moves to another host — the next two sections.
 
@@ -188,7 +200,14 @@ Without `well_known.server`, the same Ingress renders one host and one catch-all
             pathType: Prefix
 ```
 
-`ingress.extraHosts` get their own rule with `ingress.path`, after the server_name/delegated rules. If `well_known.server` names the same host as `server_name`, you get that host twice — once narrowed, once with `/` — and it appears twice in `tls.hosts` too; that is exactly what the chart's canonical federation fixture renders.
+`ingress.extraHosts` get their own rule with `ingress.path`, after the server_name/delegated rules. If
+`well_known.server` names the same host as `server_name`, that is a self-delegation and the chart
+collapses it: the narrowed apex rule is not rendered, the single host keeps the catch-all rule with
+`ingress.path`, and it appears once in `tls.hosts` (the list is deduplicated). The effective result is
+the same as with `well_known.server` unset; `serverNameWellKnownOnly: true` is refused in that
+configuration. The Gateway API render applies the same rule when the apex is rendered: it refuses
+the flag with a self-delegation whose normalised host equals `server_name`, because the catch-all
+route would keep serving `/_matrix` on the only host.
 
 > **Warning:** Enabling delegation narrows what the `server_name` host serves — but the three rules on that host are `Prefix` rules, `/.well-known/matrix`, `/_matrix` and `/_tuwunel`, so everything underneath them stays routed on the apex host, `/.well-known/matrix/support`, the client API at `/_matrix/client/*`, the SSO callback and the rest of `/_tuwunel` included. What moves to the delegated host's `/` rule is every path outside those three prefixes: the admin surface (`/_synapse/admin/*`, `/_synapse/mas/*`), `/.well-known/openid-configuration`, and anything else the server registers at another root. Setting `serverNameWellKnownOnly: true` takes `/_matrix` and `/_tuwunel` off the apex as well, leaving the discovery documents alone there. See [Troubleshooting](./troubleshooting.md).
 
@@ -368,7 +387,7 @@ If the port-forward answer is correct but the public host is not, the difference
 
 | Value | Default | Notes |
 |---|---|---|
-| `server_name` | `yourdomain.com` (placeholder) | Identity; required non-empty string; immutable for the life of the database |
+| `server_name` | `""` (required) | Identity; the schema requires a non-empty string, so there is no install without it; immutable for the life of the database |
 | `config.global.allow_federation` | `false` | Upstream default is `true`; schema-pinned to a TOML boolean |
 | `config.global.trusted_servers` | `[]` | "Servers to trust when federating"; passed through unchanged |
 | `config.global.well_known` | `{}` | Rendered as an empty `[global.well_known]` table, which means unset |
@@ -377,7 +396,7 @@ If the port-forward answer is correct but the public host is not, the difference
 | `config.global.server_name` | unset | Compatibility only; must equal `server_name` |
 | `includeServerName` | `true` | Whether the `server_name` entry is rendered as a host field at all — Ingress rule, `tls.hosts`, HTTPRoute hostnames. `false` is the apex-served-elsewhere layout, which needs another host (delegated domain or extra hostnames) or the render is refused |
 | `serverNameWellKnownOnly` | `false` | Trim the apex to the discovery documents. `true` needs a delegated domain: the Ingress keeps only the `/.well-known/matrix` path on the apex and the Gateway apex route (`<fullname>-server-name`) drops `/_matrix` and `/_tuwunel`; `tls.hosts` and the identity are untouched. Inert with `includeServerName: false` |
-| `service.port` | `8080` | The only port; the port federation arrives on |
+| `service.port` | `8080` | The only port; the port federation arrives on. 1024–65535 — a Service on 80 is not supported, so the public 443/8448 endpoint belongs to the Ingress, Gateway or load balancer in front |
 | `service.type` / `service.clusterIP` | `ClusterIP` / `"None"` | Headless; exposure comes from an Ingress/route. An override to `NodePort`/`LoadBalancer` installs as configured and renders no `clusterIP` unless you set one |
 | `ingress.enabled` / `class` / `path` / `tls` / `extraHosts` | `false` / `""` / `"/"` / `false` / `[]` | Delegation changes the rules and TLS hosts these render |
 

@@ -1,0 +1,8 @@
+# MUST be rejected: loadBalancerSourceRanges holds CIDR blocks, and a prefix
+# longer than the address family allows is refused by the API server.
+server_name: matrix.ci.example
+
+service:
+  type: LoadBalancer
+  loadBalancerSourceRanges:
+    - "203.0.113.0/99"

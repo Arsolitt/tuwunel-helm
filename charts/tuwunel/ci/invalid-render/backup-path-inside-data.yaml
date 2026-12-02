@@ -1,0 +1,11 @@
+# MUST fail the render: a backup path under /data is not a collision with the
+# data mount itself, but the backup volume would shadow the database on it (and
+# the backup would not survive losing the data volume), so any /data/ subtree is
+# refused.
+#
+# expect-error: backup.path
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  path: "/data/db"

@@ -1,0 +1,10 @@
+# MUST fail the render: backup.path is normalized before it is compared, so a
+# trailing slash cannot hide that the path is the chart-owned data mount - a
+# second volumeMount at that path would shadow the database volume.
+#
+# expect-error: backup.path
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  path: "/data/"

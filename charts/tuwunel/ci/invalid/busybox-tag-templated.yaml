@@ -1,0 +1,10 @@
+# MUST be rejected: only the main image.tag is rendered through tpl(). The
+# busybox tag is literal, so a templated value would be combined into an invalid
+# image reference and is refused by the schema.
+#
+# expect-error: busybox.image.tag
+server_name: matrix.ci.example
+
+busybox:
+  image:
+    tag: "{{ .Chart.Version }}"

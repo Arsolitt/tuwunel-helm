@@ -1,8 +1,11 @@
-# MUST fail the render (not the schema): a Kubernetes Service forwards exactly
-# one port per entry, so a UDP *range* cannot be exposed in pod network mode.
-# Host networking takes the range; otherwise it has to collapse into a single
-# multiplexed udp_port. The livekit-service template fails instead of rendering
-# a deployment whose media ports are unreachable.
+# MUST fail the render (not the schema): values.schema.json pins
+# rtc.livekit.config.rtc.udp_port to an integer in 1..65535, so a string range
+# such as "7882-7892" is refused by the schema before any template runs. The
+# template owns the range-only configuration instead: the chart defaults set
+# rtc.livekit.config.rtc.port_range_start/end and no udp_port, and pod network
+# mode cannot forward a range through a Kubernetes Service, so livekit-service.yaml
+# refuses a range-only pod-mode config for lacking the single multiplexed
+# udp_port (host networking would take the range).
 #
 # expect-error: rtc.livekit.config.rtc.udp_port
 server_name: matrix.ci.example
@@ -23,6 +26,3 @@ rtc:
       LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
     service:
       type: LoadBalancer
-    config:
-      rtc:
-        udp_port: "7882-7892"

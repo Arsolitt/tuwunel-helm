@@ -1,0 +1,25 @@
+# MUST fail the render: LIVEKIT_JWT_PORT is deprecated in lk-jwt-service
+# 0.10.0 - it still sets the port, but the chart sets LIVEKIT_JWT_BIND and the
+# service refuses to start when both are present. A release that still sets it
+# would break the JWT pod instead of listening on the configured address. The
+# template refuses it and names the replacement; both credential maps are valid
+# so only the port triggers it.
+#
+# expect-error: LIVEKIT_JWT_PORT
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    env:
+      LIVEKIT_JWT_PORT: "8080"
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET

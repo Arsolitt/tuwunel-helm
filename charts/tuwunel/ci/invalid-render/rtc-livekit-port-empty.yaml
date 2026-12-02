@@ -1,10 +1,13 @@
-# MUST fail the render (not the schema): rtc.livekit.config.port is one value
-# behind four manifests - the LiveKit container port, the port of the Service in
-# front of it, and the backend port of the RTC Ingress and the RTC HTTPRoute. An
-# empty value renders `port:`/`number:` (null) in each of them, which the API
-# server refuses without naming the value, so the Service template refuses it
-# instead (the other three templates read the same key and never get the chance
-# to render: a failing render aborts the release).
+# MUST fail the render (not the schema): values.schema.json pins
+# rtc.livekit.config.port to an integer in 1..65535, so a non-integer value is
+# refused by the schema before any template runs. `null` is deliberately not a
+# schema violation: Helm deletes a null override of a key that exists in the
+# chart defaults, so the default 7880 is removed and the key is absent from the
+# coalesced values. The port is one value behind four manifests - the LiveKit
+# container port, the port of the Service in front of it, and the backend port
+# of the RTC Ingress and the RTC HTTPRoute - so livekit-service.yaml refuses the
+# resulting absent port with `required` (the other three templates read the same
+# key and never get the chance to render: a failing render aborts the release).
 #
 # expect-error: rtc.livekit.config.port
 server_name: matrix.ci.example
@@ -15,4 +18,4 @@ rtc:
 
   livekit:
     config:
-      port: ""
+      port: null

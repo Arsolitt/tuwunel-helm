@@ -1,6 +1,6 @@
 # Day-2 operations
 
-> What a running tuwunel release looks like from the outside: probe behaviour, the migration budget, what a values edit restarts, thread derivation, storage growth and the routine checks.
+> What a running tuwunel release looks like from the outside: probe behaviour, the migration budget, what a values or chart change restarts, thread derivation, storage growth and the routine checks.
 
 ## Table of Contents
 
@@ -88,19 +88,42 @@ The server treats a graceful stop and a kill differently; upstream's deployment 
 
 ## Applying configuration changes
 
-Both the rendered `config.toml` and the environment reach the server only at pod start. The StatefulSet pod template carries a `checksum/config` annotation built from two hashes — one over the rendered ConfigMap, one over `env`, `envRaw` and `envFromSecret` — so a values edit usually changes the pod template and rolls the pod.
+Both the rendered `config.toml` and the environment reach the server only at pod start. The StatefulSet pod template carries a `checksum/config` annotation built from two hashes — one over the rendered ConfigMap, one over `env`, `envRaw` and `envFromSecret` — so a values edit that changes either input, or any other pod-template field, rolls the pod.
+
+A **chart version bump on its own does not roll the pod**. `helm.sh/chart` is deliberately kept off every pod template ([`tuwunel.podLabels`](../charts/tuwunel/templates/_helpers.tpl)) and the ConfigMap has no chart-version label, so the rollout hash is identical across chart releases. LiveKit is the same: its `checksum/livekit-config` hashes the rendered `livekit.yaml`, not the ConfigMap's labels. A chart release that changes a default image tag (or any other pod-template field) still rolls the workload that changed.
+
+The **first upgrade from chart 2.2.4 or earlier is the exception**: those releases carried `helm.sh/chart` on every pod template, and LiveKit hashed the ConfigMap's labels into `checksum/livekit-config`, so removing that label changes all three templates and replaces each workload once. After that single planned restart, chart-only upgrades leave the pods running.
 
 What each kind of edit does (directly rendered and compared):
 
 | Change | `checksum/config` | Pod template | Pod rolls? |
 | --- | --- | --- | --- |
+| Chart version only (same values and rendered configuration) | unchanged | unchanged | **no** — `helm upgrade` updates the objects and leaves the pod running |
 | `config.*` | first half changes | unchanged input, new hash | yes |
 | `env`, `envRaw`, `envFromSecret` (the reference map) | second half changes | env list differs | yes |
 | `extraEnv` | unchanged | env list differs | yes — the StatefulSet revision changes even though the annotation does not |
 | Contents of a Secret referenced by `envFromSecret` | unchanged | unchanged | **no** — the old value stays live until something recreates the pod |
-| `resources`, `args`, `image.tag`, `service.port`, `probes.*`, `podLabels`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `imagePullSecrets`, `extraVolumes`, `extraVolumeMounts`, `persistence.data.enabled`, `persistence.data.existingClaim`, `backup.existingClaim`, and the pod-facing `backup.*` keys (`enabled`, `path`, `keep`, `scheduled`, `command`, `sidecar.resources`) | unchanged (unless the key also lands in `config.toml`, which the backup keys do) | differs | yes |
-| `ingress.*`, `gateway.*`, `rtc.ingress.*`, `service.annotations` / `type` / `loadBalancer*`, `pvcAnnotations`, and the claim-only keys `persistence.data.size`, `backup.size`, `backup.storageClass`, `backup.accessMode` | unchanged | unchanged | no — those objects are updated in place |
+| `image.tag` / `image.digest`, `rtc.jwt.image.*`, `rtc.livekit.image.*` | unchanged (unless the change also lands in `config.toml`) | image differs | yes, for the workload whose image changed |
+| `resources`, `args`, `service.port`, `probes.*`, `podLabels`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `imagePullSecrets`, `extraVolumes`, `extraVolumeMounts`, `persistence.data.enabled`, `persistence.data.existingClaim`, `backup.existingClaim`, and the pod-facing `backup.*` keys (`enabled`, `path`, `keep`, `scheduled`, `command`, `sidecar.resources`) | unchanged (unless the key also lands in `config.toml`, which the backup keys do) | differs | yes |
+| `ingress.*`, `gateway.*`, `rtc.ingress.*`, `pvcAnnotations`, `service.annotations`, `service.externalIPs`, `service.loadBalancerIP` / `loadBalancerSourceRanges` | unchanged | unchanged | no — Helm patches those objects directly |
+| `persistence.data.size`, `backup.size` | unchanged | unchanged | no — the PVC is resized in place; the API allows growth only, and only when the StorageClass permits expansion |
+| `persistence.data.accessMode` / `storageClass`, `backup.accessMode` / `storageClass` | unchanged | unchanged | no pod roll, but the values are **immutable on an existing claim**: the API rejects the upgrade (see the claim rules below) |
+| `service.type` / `service.clusterIP` / `service.loadBalancerClass` | unchanged | unchanged | no pod roll, but a headless ↔ VIP transition, or adding/changing/removing `loadBalancerClass` while the live and rendered Service both stay `LoadBalancer`s, is refused by the render guard; delete the Service first |
 | `backup.schedule` | unchanged | unchanged | no — the value is read only when the `<fullname>-backup-crontabs` ConfigMap is rendered, so that object changes and nothing in the pod template does |
+
+Three consequences the table cannot express:
+
+- **Service transition.** `service.type` alone is mutable in the API, but `service.clusterIP` is not, and the chart's default is headless (`clusterIP: None`). Moving from headless to `NodePort`/`LoadBalancer` (or back to a VIP) changes the `clusterIP` field, which the API cannot apply to a live Service. `spec.loadBalancerClass` is immutable as well, but only while both the live Service and the rendered Service are `LoadBalancer`s: the guard then compares the class and refuses adding, changing or removing it, while changing the type away from `LoadBalancer` is allowed by the API and is not guarded. On a cluster-connected `helm upgrade` the render reads the live Service and fails with the command instead of half-applying the release:
+
+  ```text
+  Error: execution error at (...): service.type="LoadBalancer"/service.clusterIP="None" cannot replace the live headless Service "my-release-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:
+
+    kubectl -n <namespace> delete service my-release-tuwunel
+  ```
+
+  Run that command and repeat the upgrade. The recreated Service is no longer headless, so the StatefulSet loses its stable per-pod DNS (`<pod>.<fullname>.<namespace>.svc`); anything that addressed a pod through it has to move to the Service address or the pod IP. The check is **upgrade-only**: `lookup` returns nothing under `helm template` and `helm lint`, so a plain render never sees it, and the kind gate does not exercise the class branch: kind accepts `loadBalancerClass`, but the fixtures set none.
+- **PVC immutability.** `accessMode`, `storageClass` and `volumeMode` cannot change on an existing claim; the API refuses the patch and the upgrade fails. `size` can grow, but a smaller request is rejected by the API — the chart cannot shrink a claim and does not try. Changing an immutable field means creating a new claim (with the data copied across) and pointing the release at it, normally through `persistence.data.existingClaim`; see [Storage and media](./storage-and-media.md).
+- **Retention annotations.** `persistence.data.retain` and `backup.retain` default to `true` and render `helm.sh/resource-policy: keep` on the claims the chart creates. Helm therefore keeps the claim through `helm uninstall` and when an upgrade stops rendering it (`enabled: false`, an `existingClaim`, or a renaming `fullnameOverride`/`nameOverride`). The annotation prevents Helm from deleting the PVC; it does not change the PersistentVolume's reclaim policy, so a `Delete`-policy volume is still destroyed once the claim itself is deleted. The full trigger list is in [Storage and media](./storage-and-media.md).
 
 Because a secret rotation is invisible to the annotation, roll the pod yourself after rotating credentials:
 
@@ -112,9 +135,13 @@ The rollout behaviour per workload is rendered, not implied:
 
 | Workload | Rendered strategy | Effect with the pinned replica count |
 | --- | --- | --- |
-| StatefulSet `<fullname>` | none → Kubernetes default `RollingUpdate` | with `replicas: 1` that is delete-then-create: the only pod is terminated, then recreated — no surge pod, so every values edit is a short outage |
+| StatefulSet `<fullname>` | none → Kubernetes default `RollingUpdate` | with `replicas: 1` that is delete-then-create: the only pod is terminated, then recreated — no surge pod, so every pod-template change is a short outage |
 | Deployment `<fullname>-livekit` (RTC) | `Recreate` (explicit) | the old pod goes away before the new one starts, which frees the `hostNetwork` ports it owns |
 | Deployment `<fullname>-jwt` (RTC) | none → Deployment default `RollingUpdate` | a replacement pod can be created before the old one is removed |
+
+The strategy only matters when a pod is replaced: a chart-only bump leaves the pods running (the rollout table above), while a config/checksum or image change goes through the strategy here. LiveKit's `Recreate` is what frees the `hostNetwork` ports before the replacement starts, and a `livekit.yaml` change is exactly the case that triggers it.
+
+**Restore runs are pod-template changes too.** `args: ["--restore-backup", "--maintenance", "--execute", "server shutdown"]` differs from the normal args, so it rolls the pod into a one-shot restore. The container exits after `--execute`, and the StatefulSet restarts it with the same args — which makes the restore run again. Leaving the flags in place is a restore loop over the live database: remove them with a normal `helm upgrade` as soon as the restore finishes. The CI runtime gate exercises this path end to end on a fresh database path, and the procedure is the [restore drill](./backups.md#restore-drill).
 
 The correct upgrade flow, with the checks after each step:
 
@@ -137,27 +164,25 @@ The upgrade procedure itself, including chart-version migrations, is in [Upgradi
 
 ## Resources and thread derivation
 
-`resources.limits.cpu` is not only a limit — it derives the two thread-count environment variables the chart sets, `TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` (both always get the same value).
+`resources.limits.cpu` is not only a limit — it derives the two thread-count environment variables the chart sets, `TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` (both get the same value, and neither is rendered when `limits.cpu` is absent).
 
-The rule, from the template: a string limit is read as a CPU quantity in millicores — a trailing `m` is stripped, and a value containing `.` is `ceil`ed and multiplied by 1000 — and that millicore count is then divided by 1000, rounding up to whole threads unless it divides evenly. A non-string (plain YAML number) limit is used as the thread count literally.
-
-Measured by rendering the chart (v2.0.2) with each form:
+The rule, from `tuwunel.tokioThreads`: the value is read as a Kubernetes CPU quantity, quoted or not. A trailing `m` means millicores — strip it, divide by 1000 and round up. Every other form is a core count, fractional or not, and is also rounded up. Zero and an unparseable value fail the render instead of producing a runtime with no worker.
 
 | `resources.limits.cpu` | Rendered threads | Note |
 | --- | --- | --- |
 | `"1"` (chart default) | 1 | |
-| `250m` | 1 | rounds up from 0.25 |
-| `500m` | 1 | |
-| `1500m` | 2 | rounds up from 1.5 |
-| `2000m` | 2 | |
-| `"2"` (quoted) | 1 | misread as millicores — the trailing-`m` rule cannot tell `"2"` from `"2000m"` |
-| `2` (unquoted integer) | 2 | the numeric form means "this many threads" |
-| `0.5` (unquoted float) | `"0.5"` | fractional thread count reaches the server |
-| no `cpu` key in `limits` | 1 | |
+| `250m`, `500m`, `1000m` | 1 | 250m rounds up from 0.25 |
+| `1500m`, `2000m` | 2 | 1500m rounds up from 1.5 |
+| `"2"` or `2` | 2 | a bare number is cores, quoted or not |
+| `0.5` or `"0.5"` | 1 | fractional cores round up |
+| `"1.5"` | 2 | |
+| `0`, `"0m"` | render fails: `resources.limits.cpu must be greater than zero: got "0"` (the message quotes the value you wrote, so `"0m"` reports `got "0m"`) |
+| `"banana"` | render fails: `resources.limits.cpu must be a positive CPU quantity such as "1500m" or "2": got "banana"` |
+| `cpu` absent from `limits` | neither `TOKIO_WORKER_THREADS` nor `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` is rendered |
 
-So use a plain integer (`2`) or an `m`-suffixed string (`"2000m"`). The numeric form cannot express cores above 1000 either: `cpu: 4000` renders 4000 threads.
+Both spellings of a core count mean cores: `2` and `"2"` each render 2 threads, and a numeric `cpu: 4000` means 4000 cores, so it renders 4000 threads. Use `"2000m"` or `2` when you mean 2 threads.
 
-`resources.requests` (default `50m`/`128Mi`) and `resources.limits` (default `"1"`/`512Mi`) are both required — the schema refuses a values file without `limits` (`at '/resources': missing property 'limits'`). Dropping only the `cpu` key is allowed and falls back to one thread. See [chart README § Resource Configuration](../charts/tuwunel/README.md#resource-configuration) and [Configuring the server](./configuration.md).
+`resources.requests` (default `50m`/`128Mi`) and `resources.limits` (default `"1"`/`512Mi`) are both required — the schema refuses a values file without `limits` (`at '/resources': missing property 'limits'`). Dropping only the `cpu` key is allowed and renders neither thread variable. See [chart README § Resource Configuration](../charts/tuwunel/README.md#resource-configuration) and [Configuring the server](./configuration.md).
 
 On a node with many cores, also set `config.global.db_pool_max_workers`. Upstream's default of 2048 can exceed the pod's task limit and fail startup with `EAGAIN`; a value around the CPU limit (for example `64`) is plenty.
 
@@ -170,7 +195,7 @@ On a node with many cores, also set `config.global.db_pool_max_workers`. Upstrea
 | Media | `media/` under the database path, i.e. `/data/db/media` by default | same volume as the database |
 | Backup claim | `<fullname>-backup`, default `5Gi`, only when `backup.enabled` | mounted at `backup.path` (`/backups`) |
 
-The chart ships no usage metric, no `ServiceMonitor` and no resizing helper: `size` is only the PVC request. Watch the claim with cluster-level tooling:
+The chart ships no usage metric and no PVC-usage surface; the optional `metrics.serviceMonitor` scrapes LiveKit only — its `metrics` port (default `6789`) at `/metrics` — and does not cover the homeserver or the volumes. `size` is only the PVC request. Watch the claim with cluster-level tooling:
 
 ```console
 $ kubectl get pvc -l app.kubernetes.io/instance=my-release
@@ -207,7 +232,9 @@ $ kubectl patch pvc <fullname>-data --type=merge -p '{"spec":{"resources":{"requ
 $ kubectl get pvc <fullname>-data
 ```
 
-Then set `persistence.data.size` to the same value in your values file, so a claim recreated from the chart does not come back at the old size. Media shares the volume with the database by default, so uploads and database growth compete for the same space; moving uploads to an S3-compatible provider separates the two — see [Storage and media](./storage-and-media.md) and [Persistence Configuration](../charts/tuwunel/README.md#persistence-configuration).
+Then set `persistence.data.size` to the same value in your values file, so a claim recreated from the chart does not come back at the old size. Growth is one-way: a smaller request is rejected by the API, and `accessMode`, `storageClass` and `volumeMode` are immutable on an existing claim. Changing any of those means a new claim and a data copy, not a `helm upgrade` — see [Storage and media](./storage-and-media.md#claim-lifecycle-and-retention). The claim's `helm.sh/resource-policy: keep` (`persistence.data.retain`, default `true`) keeps it through an uninstall or a rename, but does not override the PersistentVolume's reclaim policy.
+
+Media shares the volume with the database by default, so uploads and database growth compete for the same space; moving uploads to an S3-compatible provider separates the two — see [Storage and media](./storage-and-media.md) and [Persistence Configuration](../charts/tuwunel/README.md#persistence-configuration).
 
 ## Inspecting a running release
 
@@ -240,7 +267,7 @@ $ kubectl get events --field-selector involvedObject.name=<fullname>-0 --sort-by
 
 The running file is `/tmp/config/config.toml` (`TUWUNEL_CONFIG`), written at pod start by `config-processor` from the ConfigMap — and the chart's environment variables outrank it. Since the image has no shell you read those two inputs rather than the file. For the server's own view of its live configuration, use the admin room: `!admin server show-config` prints configuration values, with `!admin server uptime` and `!admin server memory-usage` alongside it (commands in the console's `server` group, the same group as the backup commands in [Backups and restore](./backups.md)).
 
-Two things that look like problems and are not: `helm test` leaves its `Completed` pod `<fullname>-test-connection` behind (it is deleted before the next hook creation), and the sidecar's logs are empty whether or not its job ran — busybox `crond` logs through a syslog the pod does not run, so check the repository with `!admin server list-backups` instead.
+Two things that look like problems and are not: `helm test` deletes `<fullname>-test-connection` after a successful run (`before-hook-creation,hook-succeeded`), so an absent pod afterwards is expected — a failed test keeps it until the next hook creation, which is where its logs are; and the sidecar's logs are empty whether or not its job ran — busybox `crond` logs through a syslog the pod does not run, so check the repository with `!admin server list-backups` instead.
 
 RTC deployments expose their own component labels when `rtc.enabled` is set:
 
@@ -250,6 +277,18 @@ $ kubectl logs -l app.kubernetes.io/component=rtc-jwt   # only without rtc.nativ
 ```
 
 With `rtc.native.enabled` there is no `rtc-jwt` workload: the token endpoint and the webhook are the homeserver's, so read `<fullname>-0` instead.
+
+Three RTC day-2 points that are easy to miss:
+
+- **Credential changes.** The JWT service and LiveKit read one `LIVEKIT_KEY`/`LIVEKIT_SECRET` pair, and the render refuses two different maps. Rotating the contents of the referenced Secret does **not** change either pod template — the env only names the secret and key — so both pods keep signing with the old pair until they restart. Roll them deliberately after the Secret is updated; LiveKit uses `Recreate`, so that is a short media gap:
+
+  ```console
+  $ kubectl rollout restart deployment/<fullname>-jwt deployment/<fullname>-livekit
+  ```
+
+  With native minting there is no `-jwt` Deployment; the pair reaches the homeserver through its init container, so roll the StatefulSet instead.
+- **Pod Security.** The default `rtc.livekit.networkMode: hostNetwork` makes the LiveKit pod share the node's network namespace. That field is refused by the **Baseline** and **Restricted** Pod Security Standards, so the RTC namespace has to be `privileged` (or exempted) in that mode. LiveKit itself now defaults to non-root (`runAsUser: 1000`), a runtime-default seccomp profile, no capabilities, no privilege escalation and a read-only root filesystem — the `hostNetwork` field, not the container user, is what fails the policy. Use `networkMode: pod` if the namespace must stay restricted; if you keep `hostNetwork` and bind LiveKit's own TURN ports (53/3478/5349), override `rtc.livekit.securityContext` with the privilege those low ports need.
+- **ServiceMonitor.** `metrics.serviceMonitor.enabled` renders a Prometheus Operator `ServiceMonitor` for **LiveKit** only. The chart injects `metrics.serviceMonitor.port` (default `6789`) as LiveKit's `prometheus.port`, adds a `metrics` TCP port to the LiveKit Deployment and Service, and the ServiceMonitor scrapes that `metrics` port at `/metrics`. A user-supplied `rtc.livekit.config.prometheus.port` must equal the value, and a value that collides with `rtc.livekit.config.port` or `rtc.livekit.config.rtc.tcp_port` fails the render. Changing the port rolls the RTC pod because the rendered `livekit.yaml` checksum changes. It requires `rtc.enabled` and the `monitoring.coreos.com` CRDs, and the render fails with a message when RTC is off. The homeserver has no scrape target — see [Storage and growth](#storage-and-growth) for volume monitoring.
 
 Details are in [Matrix RTC with LiveKit](./rtc.md).
 

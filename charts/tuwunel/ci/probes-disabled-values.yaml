@@ -1,0 +1,15 @@
+# Scenario: every probe is disabled.
+#
+# A debug install may switch the probes off while it works on a failing server;
+# the render must carry no probe at all, and the runtime job starts the image on
+# the readiness URL the helm test pod still names. This lives in ci/ (not
+# render-only/) because it is an install the chart has to support end to end.
+server_name: matrix.ci.example
+
+probes:
+  startup:
+    enabled: false
+  readiness:
+    enabled: false
+  liveness:
+    enabled: false

@@ -1,0 +1,12 @@
+# MUST fail the render (not the schema): a PodDisruptionBudget takes one bound,
+# and the schema allows both keys. minAvailable: 1 and maxUnavailable: 0 are
+# contradictory, so the PDB template refuses the pair instead of silently
+# keeping neither or picking one.
+#
+# expect-error: podDisruptionBudget.minAvailable
+server_name: matrix.ci.example
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+  maxUnavailable: 0

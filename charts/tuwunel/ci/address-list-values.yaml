@@ -1,0 +1,11 @@
+# Scenario: config.global.address is a list of listen addresses.
+#
+# tuwunel accepts a single address or a list; a list of one is the shape the
+# render has to keep as a TOML array rather than collapse to a string. The
+# runtime job starts the image with it, so it has to bind and answer.
+server_name: matrix.ci.example
+
+config:
+  global:
+    address:
+      - "0.0.0.0"

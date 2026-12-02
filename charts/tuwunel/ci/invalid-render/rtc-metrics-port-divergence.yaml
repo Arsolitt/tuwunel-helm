@@ -1,0 +1,31 @@
+# MUST fail the render (not the schema): metrics.serviceMonitor.port is 6789 but
+# rtc.livekit.config.prometheus.port is 7000. The Service would expose 6789, the
+# ServiceMonitor would scrape it, and LiveKit would listen on 7000 - a target
+# that is permanently down. The chart owns prometheus.port through
+# metrics.serviceMonitor.port, so the template refuses the contradiction.
+#
+# expect-error: prometheus.port
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+    config:
+      prometheus:
+        port: 7000
+
+metrics:
+  serviceMonitor:
+    enabled: true
+    port: 6789

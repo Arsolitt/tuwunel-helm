@@ -1,12 +1,42 @@
 {{- if and .Values.rtc.enabled (not .Values.rtc.native.enabled) -}}
-{{/* lk-jwt-service 0.7.0 needs LIVEKIT_FULL_ACCESS_HOMESERVERS (it used to
-     default to "*") and would fail every token request without it, so all three
-     of these are derived from the chart's own values and only left alone when
-     the user set them explicitly. */}}
-{{- $env := deepCopy .Values.rtc.jwt.env }}
+{{/* lk-jwt-service 0.10.0 carries the fix for GHSA-rq24-fh66-rq7x (the advisory
+     that affects 0.7.0) and needs LIVEKIT_FULL_ACCESS_HOMESERVERS (it used to
+     default to "*") or it fails every token request, so the three derived keys
+     below come from the chart's own values and are only left alone when the
+     user set them explicitly. LIVEKIT_JWT_PORT is deprecated in
+     lk-jwt-service 0.10.0: it still sets the port, but the chart sets
+     LIVEKIT_JWT_BIND and the service refuses to start when both are present,
+     so the deprecated variable is refused below instead of breaking the pod. */}}
+{{- $rawEnv := .Values.rtc.jwt.env }}
+{{- $env := deepCopy $rawEnv }}
+{{- $envFromSecret := default (dict) .Values.rtc.jwt.envFromSecret }}
+{{- $envRawYaml := toYaml (default (list) .Values.rtc.jwt.envRaw) }}
+{{- if hasKey $env "LIVEKIT_JWT_PORT" }}
+  {{- fail "LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)" }}
+{{- end }}
+{{- if contains "LIVEKIT_JWT_PORT" $envRawYaml }}
+  {{- fail "LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)" }}
+{{- end }}
+{{- if $envFromSecret }}
+  {{- /* The JWT service signs tokens with the same key pair LiveKit validates
+         them with, so its map has to be the one the LiveKit pod uses. Two
+         different maps - including the same secret under different keys - would
+         make every issued token invalid. */}}
+  {{- $credentials := fromYaml (include "tuwunel.livekitSecret" .) }}
+  {{- if not (deepEqual $envFromSecret $credentials) }}
+    {{- fail (printf "rtc.jwt.envFromSecret and rtc.livekit.envFromSecret must be the same mapping, but they differ (%s vs %s): both RTC pods read one LIVEKIT_KEY/LIVEKIT_SECRET, so set both to the same secret/key references" (toJson $envFromSecret) (toJson $credentials)) }}
+  {{- end }}
+{{- else }}
+  {{- if not (and (hasKey $rawEnv "LIVEKIT_KEY") (hasKey $rawEnv "LIVEKIT_SECRET")) }}
+    {{- if not (and (contains "LIVEKIT_KEY" $envRawYaml) (contains "LIVEKIT_SECRET" $envRawYaml)) }}
+      {{- fail "rtc.jwt.envFromSecret is empty and rtc.jwt.env/rtc.jwt.envRaw do not set both LIVEKIT_KEY and LIVEKIT_SECRET: without the LiveKit key pair the JWT service cannot sign any token, so set rtc.jwt.envFromSecret to the same map as rtc.livekit.envFromSecret or set both variables in rtc.jwt.env" }}
+    {{- end }}
+  {{- end }}
+{{- end }}
 {{- if not (hasKey $env "LIVEKIT_URL") }}{{ $_ := set $env "LIVEKIT_URL" (printf "wss://%s" .Values.rtc.domain) }}{{ end }}
 {{- if not (hasKey $env "LIVEKIT_FULL_ACCESS_HOMESERVERS") }}{{ $_ := set $env "LIVEKIT_FULL_ACCESS_HOMESERVERS" .Values.server_name }}{{ end }}
 {{- if not (hasKey $env "LIVEKIT_JWT_BIND") }}{{ $_ := set $env "LIVEKIT_JWT_BIND" ":8080" }}{{ end }}
+{{- $serviceAccount := include "tuwunel.serviceAccountName" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,13 +53,20 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "tuwunel.labels" . | nindent 8 }}
+        {{- include "tuwunel.podLabels" . | nindent 8 }}
         app.kubernetes.io/component: rtc-jwt
       {{- with .Values.rtc.jwt.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      {{- if $serviceAccount }}
+      serviceAccountName: {{ $serviceAccount | quote }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -38,7 +75,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: jwt-service
-          image: "{{ .Values.rtc.jwt.image.repository }}:{{ .Values.rtc.jwt.image.tag }}"
+          image: "{{ include "tuwunel.image" (dict "repository" .Values.rtc.jwt.image.repository "tag" .Values.rtc.jwt.image.tag "digest" .Values.rtc.jwt.image.digest) }}"
           imagePullPolicy: {{ .Values.rtc.jwt.image.pullPolicy }}
           ports:
             - name: http

@@ -1,5 +1,11 @@
-{{- if .Values.rtc.enabled -}}
-{{/* Defaults the pairing needs but that are easy to get wrong: the token issuer
+{{- define "tuwunel.livekitConfig" -}}
+{{/* The final livekit.yaml both the ConfigMap data and the Deployment's
+     checksum annotation read. Building it once keeps the rollout trigger tied
+     to the configuration alone: hashing the ConfigMap template would include
+     its helm.sh/chart label, so every chart-version bump would restart the RTC
+     pod without a single setting changing.
+
+     Defaults the pairing needs but that are easy to get wrong: the token issuer
      validates the webhook calls LiveKit makes back into it - lk-jwt-service
      with the chart's JWT service, the homeserver itself under rtc.native - and
      a room that is auto-created on a token request is exactly the hole the
@@ -31,6 +37,39 @@
 {{- end }}
 {{- end }}
 {{- $_ := set $cfg "webhook" $webhook }}
+{{- if eq .Values.rtc.livekit.networkMode "pod" }}
+  {{- /* A Kubernetes Service forwards one UDP port, not a range, and pod mode
+         reaches the media server only through that Service. Keeping the range
+         in the config would make LiveKit advertise ICE candidates on ports
+         nothing routes to; hostNetwork keeps it because the node ports carry
+         it directly. The deep copy is mutated, never .Values. */}}
+  {{- $rtc := (get $cfg "rtc" | default dict) }}
+  {{- $_ := unset $rtc "port_range_start" }}
+  {{- $_ := unset $rtc "port_range_end" }}
+{{- end }}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+  {{- /* LiveKit starts its Prometheus server only when prometheus.port is set;
+         without this key the port-7880 handler answers 404 for /metrics and
+         the ServiceMonitor target is permanently down. The chart owns the port
+         through metrics.serviceMonitor.port, so a user-supplied prometheus
+         block may not contradict it: the Service and the config would
+         otherwise listen and scrape different ports. */}}
+  {{- $prom := (get $cfg "prometheus" | default dict) }}
+  {{- $port := int .Values.metrics.serviceMonitor.port }}
+  {{- if and (hasKey $prom "port") (ne (int (get $prom "port")) $port) }}
+    {{- fail (printf "metrics.serviceMonitor.port is %d but rtc.livekit.config.prometheus.port is %d: the chart renders the metrics Service port and the LiveKit prometheus.port from metrics.serviceMonitor.port, so the two must not diverge; remove the prometheus.port override or set it to the same value" $port (int (get $prom "port"))) }}
+  {{- end }}
+  {{- $tcpPort := int (dig "rtc" "tcp_port" 0 $cfg) }}
+  {{- if or (eq $port (int (get $cfg "port"))) (eq $port $tcpPort) }}
+    {{- fail (printf "metrics.serviceMonitor.port %d collides with a LiveKit TCP listener: rtc.livekit.config.port is %d and rtc.livekit.config.rtc.tcp_port is %d, and the %s-livekit Service cannot declare two TCP ports with the same number; give the metrics port a distinct value" $port (int (get $cfg "port")) $tcpPort (include "tuwunel.fullname" .)) }}
+  {{- end }}
+  {{- $_ := set $prom "port" $port }}
+  {{- $_ := set $cfg "prometheus" $prom }}
+{{- end }}
+{{- toYaml $cfg -}}
+{{- end }}
+
+{{- if .Values.rtc.enabled -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -40,5 +79,5 @@ metadata:
     app.kubernetes.io/component: rtc-livekit
 data:
   livekit.yaml: |
-    {{- toYaml $cfg | nindent 4 }}
+    {{- include "tuwunel.livekitConfig" . | nindent 4 }}
 {{- end }}
