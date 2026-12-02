@@ -9,6 +9,7 @@
 - [Quick start (default `hostNetwork` mode)](#quick-start-default-hostnetwork-mode)
 - [`pod` network mode](#pod-network-mode)
 - [What the chart derives](#what-the-chart-derives)
+- [Native token minting (`rtc.native.enabled`)](#native-token-minting-rtcnativeenabled)
 - [RTC ingress and Gateway routes](#rtc-ingress-and-gateway-routes)
 - [TURN](#turn)
 - [Values reference](#values-reference)
@@ -18,16 +19,16 @@
 
 ## What the RTC option deploys
 
-`rtc.enabled: true` adds a MatrixRTC focus next to the homeserver: the LiveKit SFU carries media, and `lk-jwt-service` mints LiveKit access tokens and serves the HTTP endpoints clients call. Every template under `rtc/` is gated by `rtc.enabled`, and the values schema requires `rtc.domain` whenever it is true, as a non-empty bare lowercase DNS name: the domain is what `LIVEKIT_URL`, the RTC route host and the homeserver's discovery record are built from, and the chart adds the `https://`/`wss://` part itself ([Prerequisites](#2-rtcdomain-and-dns)).
+`rtc.enabled: true` adds a MatrixRTC focus next to the homeserver: the LiveKit SFU carries media, and `lk-jwt-service` mints LiveKit access tokens and serves the HTTP endpoints clients call. `rtc.native.enabled: true` replaces that service with tuwunel's own MSC4195 token endpoint: the homeserver mints the tokens, no JWT workload is deployed, and the RTC host routes only to LiveKit ([Native token minting](#native-token-minting-rtcnativeenabled)). Every template under `rtc/` is gated by `rtc.enabled`, and the values schema requires `rtc.domain` whenever it is true, as a non-empty bare lowercase DNS name: the domain is what `LIVEKIT_URL` / `[global.livekit]`, the RTC route host and the homeserver's discovery record are built from, and the chart adds the `https://`/`wss://` part itself ([Prerequisites](#2-rtcdomain-and-dns)).
 
 Throughout this page `<fullname>` is `fullnameOverride` when set, otherwise the release name if it contains `tuwunel`, otherwise `<release>-tuwunel`. A release named `matrix` therefore renders `matrix-tuwunel-jwt`, `matrix-tuwunel-livekit`, and so on.
 
-With `rtc.enabled: true` and neither ingress nor Gateway API enabled, the chart renders exactly five RTC objects:
+With `rtc.enabled: true`, `rtc.native.enabled` false, and neither ingress nor Gateway API enabled, the chart renders exactly five RTC objects:
 
 | Kind | Name | What it is |
 |---|---|---|
-| Deployment | `<fullname>-jwt` | `lk-jwt-service`: token minting, `/get_token` and friends |
-| Service | `<fullname>-jwt` | `ClusterIP`, port `8080` (`http`) — the only JWT backend |
+| Deployment | `<fullname>-jwt` | `lk-jwt-service`: token minting, `/get_token` and friends (not rendered with `rtc.native.enabled`) |
+| Service | `<fullname>-jwt` | `ClusterIP`, port `8080` (`http`) — the only JWT backend (not rendered with `rtc.native.enabled`) |
 | Deployment | `<fullname>-livekit` | LiveKit SFU; mounts the config rendered by an init container |
 | Service | `<fullname>-livekit` | `http` `7880/TCP` and `rtc-tcp` `7881/TCP` (plus `rtc-udp` in `pod` mode) |
 | ConfigMap | `<fullname>-livekit` | the `livekit.yaml` template (`/tmp/config/livekit.yaml` after `envsubst`) |
@@ -47,15 +48,15 @@ Image pins, all with `pullPolicy: IfNotPresent`:
 
 | Component | Image | Default tag |
 |---|---|---|
-| JWT service | `ghcr.io/element-hq/lk-jwt-service` | `0.7.0` |
+| JWT service (only without `rtc.native.enabled`) | `ghcr.io/element-hq/lk-jwt-service` | `0.7.0` |
 | LiveKit server | `livekit/livekit-server` | `v1.13.7` |
 | Config processor (init container) | `initContainer.image`, default `dibi/envsubst` | `1` |
 
-Both RTC Deployments are hardcoded to `replicas: 1`; LiveKit uses `strategy: Recreate` (it has to replace a `hostNetwork` pod), so every `livekit.yaml` change restarts it with a gap in service — a `LiveKit` config change rolls the pod through the `checksum/livekit-config` annotation, so time those like any restart ([Day-2 operations](./operations.md)).
+The RTC Deployments are hardcoded to `replicas: 1` (only LiveKit's exists with native minting); LiveKit uses `strategy: Recreate` (it has to replace a `hostNetwork` pod), so every `livekit.yaml` change restarts it with a gap in service — a `LiveKit` config change rolls the pod through the `checksum/livekit-config` annotation, so time those like any restart ([Day-2 operations](./operations.md)).
 
 ### What the chart changes on the homeserver side
 
-Exactly one key. When `rtc.enabled` is true and `rtc.domain` is set, the chart injects `config.global.well_known.livekit_url = https://<rtc.domain>` into the rendered `config.toml` ([Configuring the server](./configuration.md)). Nothing else is written to the homeserver config.
+What the chart writes depends on the token source. Without native minting it is one key: when `rtc.enabled` is true and `rtc.domain` is set, the chart injects `config.global.well_known.livekit_url = https://<rtc.domain>` into the rendered `config.toml` ([Configuring the server](./configuration.md)). With `rtc.native.enabled` it injects `[global.livekit]` (`url = "wss://<rtc.domain>"`, `api_key = "${LIVEKIT_KEY}"`, `api_secret = "${LIVEKIT_SECRET}"`) and one `[[global.well_known.rtc_transports]]` entry (`type = "livekit"`, the same `wss://` URL), and no `livekit_url`. Your own values win: the non-native `livekit_url` injection is skipped when `livekit_url` or `rtc_transports` already exists, and each native key is only added when absent - a `livekit_url` you set in native mode is left as it is. Nothing else is written to the homeserver config.
 
 > **Note:** the injection never touches `well_known.client`, so an RTC-enabled install still needs its own `.well-known/matrix/client` setup — that belongs to the homeserver's exposure, not to LiveKit ([Exposing the homeserver with Ingress](./ingress.md)).
 
@@ -87,11 +88,11 @@ rtc:
       LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
 ```
 
-The secret name is yours to choose; both maps must point at the same `LIVEKIT_KEY`/`LIVEKIT_SECRET` pair. On the JWT side the variables are the token-signing credentials; on the LiveKit side they are substituted into `livekit.yaml` (`keys`, `webhook.api_key`), which is why the placeholders and the secret must agree ([Secrets and hardening](./security.md)).
+The secret name is yours to choose; both maps must point at the same `LIVEKIT_KEY`/`LIVEKIT_SECRET` pair. On the JWT side the variables are the token-signing credentials; on the LiveKit side they are substituted into `livekit.yaml` (`keys`, `webhook.api_key`), which is why the placeholders and the secret must agree ([Secrets and hardening](./security.md)). With `rtc.native.enabled` there is no JWT workload: the pair is read from `rtc.native.envFromSecret` (default: `rtc.livekit.envFromSecret`) and set on the tuwunel init container, which substitutes it into `config.toml`; the render fails if either key is missing.
 
 ### 2. `rtc.domain` and DNS
 
-`rtc.domain` is the host clients reach the focus on, and it is not the homeserver host. It has to be a bare lowercase DNS name: the chart writes it verbatim into the RTC Ingress rule host and the RTC HTTPRoute hostname, and it prefixes the scheme itself — `https://<rtc.domain>` for the `livekit_url` it injects into `config.toml`, `wss://<rtc.domain>` for the derived `LIVEKIT_URL`. A scheme in the value is what used to render `https://https://rtc.ci.example` (and `wss://wss://…` on the JWT side) next to a host the API server refuses, so the schema's enabled branch pins the value to `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` — a scheme, a port, uppercase and underscores are all rejected before any template runs:
+`rtc.domain` is the host clients reach the focus on, and it is not the homeserver host. It has to be a bare lowercase DNS name: the chart writes it verbatim into the RTC Ingress rule host and the RTC HTTPRoute hostname, and it prefixes the scheme itself — `https://<rtc.domain>` for the `livekit_url` it injects into `config.toml` (without native minting), `wss://<rtc.domain>` for the derived `LIVEKIT_URL`, the native `[global.livekit]` URL and the compatibility transport entry. A scheme in the value is what used to render `https://https://rtc.ci.example` (and `wss://wss://…` on the JWT side) next to a host the API server refuses, so the schema's enabled branch pins the value to `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` — a scheme, a port, uppercase and underscores are all rejected before any template runs:
 
 ```text
 Error: values don't meet the specifications of the schema(s) in the following chart(s):
@@ -112,7 +113,7 @@ The chart references an existing TLS Secret for the RTC host (`rtc.ingress.tlsSe
 
 ### 4. Nothing else
 
-`LIVEKIT_URL`, `LIVEKIT_FULL_ACCESS_HOMESERVERS`, `LIVEKIT_JWT_BIND`, the LiveKit `keys` entry, the webhook URL and `livekit_url` all follow from `rtc.domain` and `server_name` — see [What the chart derives](#what-the-chart-derives).
+`LIVEKIT_URL`, `LIVEKIT_FULL_ACCESS_HOMESERVERS`, `LIVEKIT_JWT_BIND`, the LiveKit `keys` entry, the webhook URL and `livekit_url` all follow from `rtc.domain` and `server_name` — see [What the chart derives](#what-the-chart-derives). With `rtc.native.enabled`, `[global.livekit]`, the compatibility `rtc_transports` entry and the `/_tuwunel/livekit/webhook` URL follow from the same two values instead.
 
 ## Quick start (default `hostNetwork` mode)
 
@@ -154,6 +155,10 @@ config:
 $ helm install matrix tuwunel/tuwunel -f values.yaml
 ```
 
+For native token minting the shape is the same with `native.enabled: true` and the credentials on
+`rtc.livekit.envFromSecret` (`charts/tuwunel/ci/rtc-native-values.yaml` is the fixture): the JWT
+workload and its image disappear, and the homeserver mints the tokens.
+
 `hostNetwork: true` means the pod shares the node's network namespace, so clients connect to the node's address — not to the Service. The ports clients need are node ports and each one needs a firewall rule:
 
 | Port | Source | Purpose |
@@ -173,17 +178,18 @@ rtc:
       kubernetes.io/hostname: node-1
 ```
 
-Because LiveKit runs with `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet` (the chart sets it so the webhook hostname `<fullname>-jwt` resolves), the LiveKit Service is still rendered but carries only `http` `7880/TCP` and `rtc-tcp` `7881/TCP` — there is no `rtc-udp` port in this mode, and media never flows through the Service. ICE candidates come from `rtc.livekit.config.rtc.use_external_ip: true` (the default, which asks an external service for the advertised address) or from `node_ip` while `use_external_ip` is false. Add `external_ip_only: true` when clients are offered unreachable bridge addresses such as `docker0`.
+Because LiveKit runs with `hostNetwork: true` and `dnsPolicy: ClusterFirstWithHostNet` (the chart sets it so the webhook target resolves — `<fullname>-jwt` without native minting, the homeserver's own `<fullname>.<namespace>.svc` with it), the LiveKit Service is still rendered but carries only `http` `7880/TCP` and `rtc-tcp` `7881/TCP` — there is no `rtc-udp` port in this mode, and media never flows through the Service. ICE candidates come from `rtc.livekit.config.rtc.use_external_ip: true` (the default, which asks an external service for the advertised address) or from `node_ip` while `use_external_ip` is false. Add `external_ip_only: true` when clients are offered unreachable bridge addresses such as `docker0`.
 
 Verify what actually rendered:
 
 ```console
 $ kubectl get pods -l app.kubernetes.io/name=tuwunel
 $ kubectl get svc -l app.kubernetes.io/component=rtc-livekit
-$ curl https://<server_name>/_matrix/client/unstable/org.matrix.msc4143/rtc/transports
+$ curl -H "Authorization: Bearer <access_token>" \
+    https://<server_name>/_matrix/client/unstable/org.matrix.msc4143/rtc/transports
 ```
 
-An empty `rtc_transports` list from that endpoint means `livekit_url` is missing from the rendered `config.toml`, not that LiveKit is down.
+The endpoint requires an access token in v2.1.0 and answers 401 without one. An empty `rtc_transports` list from an authenticated request means the transport configuration is missing from the rendered `config.toml` — `livekit_url` without native minting, `[global.livekit]`/the compatibility entry with it — not that LiveKit is down.
 
 ## `pod` network mode
 
@@ -273,7 +279,7 @@ With the default `type: ClusterIP` and only an Ingress, clients can signal over 
 
 ## What the chart derives
 
-Each value below is written only when you left it unset — the guards are `hasKey` checks, so an explicit value always wins, including a wrong one.
+Each value below is written only when you left it unset — the guards are `hasKey` checks, so an explicit value always wins, including a wrong one. The `rtc.jwt.env` rows and the `livekit_url` row apply only while native minting is off, the `webhook.urls` row changes target with it, and the two native rows apply only when `rtc.native.enabled` is true.
 
 | Value | Derived from | Applied when |
 |---|---|---|
@@ -283,22 +289,69 @@ Each value below is written only when you left it unset — the guards are `hasK
 | `rtc.livekit.config.keys` = `{"${LIVEKIT_KEY}": "${LIVEKIT_SECRET}"}` | fixed placeholders, resolved by the init container's `envsubst` | `rtc.livekit.config.keys` is absent |
 | `rtc.livekit.config.room.auto_create` = `false` | fixed | `room.auto_create` is absent |
 | `rtc.livekit.config.webhook.api_key` = `${LIVEKIT_KEY}` | fixed placeholder | `webhook.api_key` is absent |
-| `rtc.livekit.config.webhook.urls` = `["http://<fullname>-jwt:8080/sfu_webhook"]` | `<fullname>` | `webhook.urls` is absent |
-| `config.global.well_known.livekit_url` = `https://<rtc.domain>` | `rtc.domain` | `rtc.enabled` and `rtc.domain` are set, and neither `livekit_url` nor `rtc_transports` is present |
+| `rtc.livekit.config.webhook.urls` = `["http://<fullname>-jwt:8080/sfu_webhook"]`; with native `["http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook"]` | `<fullname>` | `webhook.urls` is absent |
+| `config.global.well_known.livekit_url` = `https://<rtc.domain>` | `rtc.domain` | `rtc.enabled` and `rtc.domain` are set, native minting is off, and neither `livekit_url` nor `rtc_transports` is present |
+| `config.global.livekit` = `url = "wss://<rtc.domain>"`, `api_key = "${LIVEKIT_KEY}"`, `api_secret = "${LIVEKIT_SECRET}"` | `rtc.domain` | `rtc.native.enabled` and `global.livekit` is absent |
+| `config.global.well_known.rtc_transports` = one entry `{type = "livekit", url = "wss://<rtc.domain>"}` | `rtc.domain` | `rtc.native.enabled` and `rtc_transports` is absent |
 
 `LIVEKIT_FULL_ACCESS_HOMESERVERS` is mandatory in `lk-jwt-service` 0.7.0 — it used to default to `*`, and without it every token request fails. It is set to `server_name`, i.e. the name clients and federating servers use ([Federation and delegation](./federation.md)).
 
-`room.auto_create: false` and the webhook URL are the pairing the JWT service expects: a token request must not create a room (that is the hole the service closes), and LiveKit reports room events back to `http://<fullname>-jwt:8080/sfu_webhook`. Override either half and you break the pair — a LiveKit that cannot reach the JWT service silently stops reporting room events.
+`room.auto_create: false` and the webhook URL are the pairing the JWT service expects: a token request must not create a room (that is the hole the service closes), and LiveKit reports room events back to `http://<fullname>-jwt:8080/sfu_webhook`. Override either half and you break the pair — a LiveKit that cannot reach the JWT service silently stops reporting room events. With native minting the same rule holds with the homeserver as the webhook target: LiveKit has to reach `<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook`, and a reached-but-wrong target silently drops room events instead of failing the render.
 
-Three values fall back rather than being derived: `rtc.ingress.class` falls back to `ingress.class` (both empty means no `ingressClassName` at all), `rtc.ingress.tlsSecretName` to `<fullname>-rtc-tls`, and both `rtc.gateway.parentRefs` and `rtc.livekit.gateway.parentRefs` to `gateway.parentRefs`. The media routes never fall back to `rtc.gateway.parentRefs`.
+Four values fall back rather than being derived: `rtc.ingress.class` falls back to `ingress.class` (both empty means no `ingressClassName` at all), `rtc.ingress.tlsSecretName` to `<fullname>-rtc-tls`, both `rtc.gateway.parentRefs` and `rtc.livekit.gateway.parentRefs` to `gateway.parentRefs`, and `rtc.native.envFromSecret` to `rtc.livekit.envFromSecret`. The media routes never fall back to `rtc.gateway.parentRefs`.
 
 > **Warning:** overriding `rtc.jwt.env.LIVEKIT_JWT_BIND` does not move anything else. The container port, the JWT Service port, the probe port, the Ingress/HTTPRoute backend port and the derived webhook URL all stay `8080`, so the service would listen on a port nothing routes to.
 
 The full list of derivations, with the same wording the packaged chart ships, is in the [chart README § What the chart derives](../charts/tuwunel/README.md#what-the-chart-derives).
 
+## Native token minting (`rtc.native.enabled`)
+
+tuwunel v2.1.0 mints LiveKit access tokens itself (MSC4195). With `rtc.native.enabled: true` the chart deploys no `lk-jwt-service`, injects the homeserver-side configuration, and leaves the RTC host routing only to LiveKit:
+
+```yaml
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  native:
+    enabled: true
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  ingress:
+    enabled: true
+    class: nginx
+    tls: true
+
+config:
+  global:
+    allow_federation: false
+```
+
+`charts/tuwunel/ci/rtc-native-values.yaml` is this fixture. `rtc.native.envFromSecret` overrides where the pair is read from; both maps use the same `secret-name/key-name` format, and the render fails unless the resolved map defines `LIVEKIT_KEY` and `LIVEKIT_SECRET`.
+
+What changes against the default deployment:
+
+| Object or key | Default (`lk-jwt-service`) | `rtc.native.enabled: true` |
+|---|---|---|
+| `<fullname>-jwt` Deployment and Service | rendered | not rendered |
+| RTC Ingress/HTTPRoute paths | five JWT prefixes plus `/` | `/` only, to LiveKit |
+| `config.toml` | `well_known.livekit_url = https://<rtc.domain>` | `[global.livekit]` with `url`/`api_key`/`api_secret`, plus one `[[global.well_known.rtc_transports]]` entry with `type = "livekit"` and the same `wss://` URL |
+| LiveKit webhook | `http://<fullname>-jwt:8080/sfu_webhook` | `http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook` |
+| Credentials | `rtc.jwt.envFromSecret` and `rtc.livekit.envFromSecret` | `rtc.native.envFromSecret`, defaulting to `rtc.livekit.envFromSecret`; set on the tuwunel init container for `envsubst` |
+
+The compatibility `rtc_transports` entry is deliberate: Element Call 0.28.1/0.28.2 and Element X 26.11 do not read `[global.livekit]` directly and use that compatibility transport instead, while Element Call 0.29+ prefers the native endpoint. Clients that cannot use native at all - Element Call 0.28.0 and older, Element X before 26.11, and experimental Element X iOS calls - need the JWT service, so leave `rtc.native.enabled: false` for them.
+
+The chart's `lk-jwt-service` pin is 0.7.0, which cannot run beside native minting (the two disagree about room naming). Running both needs lk-jwt-service 0.10.0 or newer, and even then callers on older clients get no media from native callers - so the supported shapes are "native only" or "JWT service only".
+
 ## RTC ingress and Gateway routes
 
-`rtc.ingress.enabled` and `rtc.gateway.enabled` are independent of each other and of the homeserver's own `ingress`/`gateway` settings; both need `rtc.enabled`. The routing table is identical either way: five paths to the JWT service and everything else to LiveKit.
+`rtc.ingress.enabled` and `rtc.gateway.enabled` are independent of each other and of the homeserver's own `ingress`/`gateway` settings; both need `rtc.enabled`. Without native minting the routing table is identical either way: five paths to the JWT service and everything else to LiveKit. With `rtc.native.enabled` there is no JWT service, so the host carries one rule only — everything to LiveKit.
 
 | Path | Backend |
 |---|---|
@@ -308,6 +361,8 @@ The full list of derivations, with the same wording the packaged chart ships, is
 | `/delegate_delayed_leave` | `<fullname>-jwt:8080` |
 | `/sfu_webhook` | `<fullname>-jwt:8080` |
 | `/` (catch-all) | `<fullname>-livekit:<rtc.livekit.config.port>` (`7880`) |
+
+The five JWT rows exist only without `rtc.native.enabled`.
 
 The path set is fixed in 2.0.0 — `rtc.ingress.path` and `rtc.ingress.extraHosts` no longer exist and are rejected by the schema, so the RTC host cannot serve a sub-path.
 
@@ -320,9 +375,9 @@ nginx.ingress.kubernetes.io/websocket-services: <fullname>-livekit
 nginx.ingress.kubernetes.io/proxy-buffering: "off"
 ```
 
-With `rtc.ingress.tls: true` the Ingress gets a `tls` block for host `rtc.domain` and secret `rtc.ingress.tlsSecretName` (default `<fullname>-rtc-tls`). The catch-all means the RTC host also exposes LiveKit's own HTTP surface — anything outside the five JWT paths is LiveKit's API.
+With `rtc.ingress.tls: true` the Ingress gets a `tls` block for host `rtc.domain` and secret `rtc.ingress.tlsSecretName` (default `<fullname>-rtc-tls`). The catch-all means the RTC host also exposes LiveKit's own HTTP surface — anything outside the JWT paths (or all of it, with native minting) is LiveKit's API.
 
-The Gateway API variant is an `HTTPRoute` named `<fullname>-rtc` with `hostnames: [rtc.domain]` and the same two rules. The chart renders routes only — the Gateway, its listeners and its GatewayClass are yours to own ([Exposing the homeserver with Gateway API](./gateway-api.md)). Rendered for a release named `rtcgw` that shares the homeserver's `gateway.parentRefs`:
+The Gateway API variant is an `HTTPRoute` named `<fullname>-rtc` with `hostnames: [rtc.domain]` and the same two rules — with `rtc.native.enabled` the JWT rule and its `<fullname>-jwt` backend are not rendered, and only the `/` rule remains. The chart renders routes only — the Gateway, its listeners and its GatewayClass are yours to own ([Exposing the homeserver with Gateway API](./gateway-api.md)). Rendered for a release named `rtcgw` that shares the homeserver's `gateway.parentRefs`:
 
 ```yaml
 spec:
@@ -383,18 +438,20 @@ If calls connect but no media flows, check the mode and the UDP path first — s
 
 ## Values reference
 
-The values this page uses, with their defaults from `charts/tuwunel/values.yaml`:
+The values this page uses, with their defaults from `charts/tuwunel/values.yaml`. The `rtc.jwt.*` rows apply only without `rtc.native.enabled`:
 
 | Value | Default | Notes |
 |---|---|---|
 | `rtc.enabled` | `false` | master switch; all `rtc/*` templates |
 | `rtc.domain` | `""` | required when `rtc.enabled` is true; a bare lowercase DNS name, since the chart prefixes `https://`/`wss://` itself |
+| `rtc.native.enabled` | `false` | let tuwunel mint LiveKit tokens itself (MSC4195); skips the `<fullname>-jwt` objects, needs `rtc.enabled` |
+| `rtc.native.envFromSecret` | `{}` | secret env for `[global.livekit]`; defaults to `rtc.livekit.envFromSecret`; needs `LIVEKIT_KEY` and `LIVEKIT_SECRET` |
 | `rtc.jwt.image.repository` / `.tag` | `ghcr.io/element-hq/lk-jwt-service` / `0.7.0` | |
 | `rtc.jwt.env` / `.envRaw` / `.envFromSecret` | `{}` / `[]` / `{}` | `envFromSecret` format `secret/key` |
 | `rtc.jwt.resources` | `50m-200m` CPU, `128Mi-256Mi` memory | |
 | `rtc.livekit.image.repository` / `.tag` | `livekit/livekit-server` / `v1.13.7` | |
 | `rtc.livekit.networkMode` | `hostNetwork` | enum: `hostNetwork`, `pod` |
-| `rtc.livekit.env` / `.envRaw` / `.envFromSecret` | `{}` / `[]` / `{}` | applied to the config-processor init container only |
+| `rtc.livekit.env` / `.envRaw` / `.envFromSecret` | `{}` / `[]` / `{}` | applied to the config-processor init container only; `rtc.livekit.envFromSecret` is also the fallback source for the native credentials |
 | `rtc.livekit.service.type` | `ClusterIP` | `ClusterIP`, `NodePort`, `LoadBalancer` |
 | `rtc.livekit.service.externalTrafficPolicy` | `Cluster` | `Cluster` or `Local`; `NodePort`/`LoadBalancer` only |
 | `rtc.livekit.service.loadBalancerIP` | `""` | `LoadBalancer` only |
@@ -429,7 +486,11 @@ Messages in this table are verbatim from `helm template`: schema rejections abor
 | Symptom | Cause | Fix |
 |---|---|---|
 | Calls connect, then no audio/video, in `pod` mode | `rtc.livekit.service.type` is left at the `ClusterIP` default, so media has no path out of the cluster | Use `LoadBalancer`/`NodePort` (with `externalTrafficPolicy: Local`) or the Gateway API media routes |
-| Clients report no MatrixRTC transport; `/rtc/transports` returns an empty list | `config.global.well_known.livekit_url` is not in `config.toml` — commonly because `rtc_transports` or `livekit_url` is set explicitly, which suppresses the injection | Remove the explicit key, or set `livekit_url` yourself |
+| Clients report no MatrixRTC transport; `/rtc/transports` returns an empty list | The injected transport configuration is missing from `config.toml` - `config.global.well_known.livekit_url` without native minting, `[global.livekit]`/the compatibility `rtc_transports` entry with it - commonly because the matching key is already set (`livekit_url` or `rtc_transports` without native, `global.livekit` or `rtc_transports` with it), which suppresses that injection | Remove the explicit key, or set the value yourself; with native also check that the token endpoint is reachable |
+| `rtc.native.enabled needs rtc.enabled: native LiveKit tokens replace this chart's JWT service, which only renders with the RTC stack enabled` | Native minting replaces the JWT workload of an RTC install; it does not create one, so it is refused on its own | The message names `rtc.native.enabled` | Set `rtc.enabled: true` as well |
+| `rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET: set both in rtc.native.envFromSecret (or rtc.livekit.envFromSecret) so the init container can substitute them into [global.livekit]` | The resolved native secret map (`rtc.native.envFromSecret`, defaulting to `rtc.livekit.envFromSecret`) lacks one of the two keys | The message names `rtc.native.enabled`; check both maps | Point `rtc.native.envFromSecret` at a Secret that defines `LIVEKIT_KEY` and `LIVEKIT_SECRET` |
+| Calls work on Element Call 0.29+ but never connect on older clients | Native minting is on and the client cannot use MSC4195 | `rtc.native.enabled` in the values, and the client version | Leave `rtc.native.enabled: false` for those clients, or run both with lk-jwt-service 0.10.0+ (older clients still get no media from native callers) |
+| `/rtc/transports` answers 401 anonymously | The RTC discovery endpoints require an access token in 2.1.0 | The same request with `Authorization` | Query it with a bearer token, or use `/_tuwunel/server_version` for health checks |
 | `rtc.livekit.gateway.udpRoute needs rtc.livekit.networkMode=pod (it is "hostNetwork"): with hostNetwork the media ports are node ports, and the Service exposes rtc-udp only in pod mode` (`tcpRoute` says `rtc-tcp`) | A media route was enabled while `networkMode` was left at its `hostNetwork` default | Set `rtc.livekit.networkMode: pod`, or drop the media routes and open the node ports |
 | `rtc.livekit.networkMode=pod needs rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot forward rtc.livekit.config.rtc.port_range_start/end, so media would have no path to the pod (use a single udp_port, or networkMode=hostNetwork)` | `pod` mode without `udp_port`; the default `port_range_start`/`port_range_end` trigger the guard even though you never set them | Add `rtc.livekit.config.rtc.udp_port: 7882` (a single port) |
 | `rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot expose a UDP port range; set a single port (e.g. 7882) or use rtc.livekit.networkMode=hostNetwork` | `udp_port` holds a range such as `"7882-7892"` — the `hostNetwork` habit carried into `pod` mode | Set one port; keep the range only for `hostNetwork` |
@@ -445,9 +506,9 @@ Messages in this table are verbatim from `helm template`: schema rejections abor
 | Media never flows in `pod` mode although the Service exposes `rtc-udp` | The rendered `livekit.yaml` still carries `port_range_start`/`port_range_end` alongside `udp_port`; only the Deployment/Service ports collapse to the multiplexed port | Align the advertised candidates (`node_ip`/`use_external_ip`) and the range with what the Service actually forwards; the chart defines no LiveKit-side mapping from `udp_port` to the range |
 | Clients are offered unreachable addresses (e.g. `docker0`), so calls connect without media | ICE candidates include the host's private/bridge interfaces | Set `rtc.livekit.config.rtc.external_ip_only: true`, or pin `node_ip` with `use_external_ip: false` |
 | Media never flows in `hostNetwork` mode | `rtc.domain` points somewhere else (the Service, or another node) or a node port is not reachable | Point it at the IP of the node the pod is pinned to and open `7880/tcp`, `7881/tcp` and `50100-50200/udp` |
-| Room events stop arriving from LiveKit | The webhook target was overridden, or the hostNetwork pod cannot resolve `<fullname>-jwt` | Keep `webhook.urls` at `http://<fullname>-jwt:8080/sfu_webhook` and keep the chart's `dnsPolicy: ClusterFirstWithHostNet` |
+| Room events stop arriving from LiveKit | The webhook target was overridden, or the hostNetwork pod cannot resolve its target | Keep `webhook.urls` at `http://<fullname>-jwt:8080/sfu_webhook` (native: `http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook`) and keep the chart's `dnsPolicy: ClusterFirstWithHostNet` |
 | RTC host has no working TLS listener | `rtc.ingress.tlsSecretName` is left at its `<fullname>-rtc-tls` default and the chart creates no certificate | Add a cert-manager annotation or pre-create the Secret named in `rtc.ingress.tlsSecretName` |
-| `kubectl get` lists nothing that looks like RTC | A selector on the wrong label — the documented selectors use `app.kubernetes.io/component` | `kubectl get pods -l app.kubernetes.io/component=rtc-livekit`, `kubectl logs -l app.kubernetes.io/component=rtc-jwt` |
+| `kubectl get` lists nothing that looks like RTC | A selector on the wrong label — the documented selectors use `app.kubernetes.io/component` — or native minting is on, where no `rtc-jwt` workload exists | `kubectl get pods -l app.kubernetes.io/component=rtc-livekit`, `kubectl logs -l app.kubernetes.io/component=rtc-jwt` (non-native) |
 | RTC pods sit in `Init:0/1` on an arm64 cluster | The init container image `initContainer.image` (`dibi/envsubst:1`) is published for `linux/amd64` only | Point `initContainer.image` at a multi-arch or mirrored equivalent, or pin the pod to an amd64 node |
 | LiveKit env vars seem to do nothing | `rtc.livekit.env`/`envRaw`/`envFromSecret` are rendered on the config-processor init container, not on the LiveKit container; only `${VAR}` placeholders inside `livekit.yaml` reach LiveKit, and an undefined placeholder becomes an empty string | Reference the variable in `rtc.livekit.config` or check the init container's log |
 

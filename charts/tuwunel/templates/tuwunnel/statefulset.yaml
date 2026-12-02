@@ -41,6 +41,32 @@
 {{- fail "backup.scheduled needs backup.enabled: the sidecar mounts the crontab ConfigMap, which only the backups-enabled render creates" }}
 {{- end }}
 
+{{/* rtc.native.enabled replaces the JWT service, so it is only meaningful
+     inside the RTC stack, and it is the init container's envsubst environment
+     that has to carry the LiveKit key pair: the configuration refers to them as
+     ${LIVEKIT_KEY}/${LIVEKIT_SECRET}, and a missing pair would leave an empty
+     [global.livekit] the server refuses at startup. The fallback to
+     rtc.livekit.envFromSecret keeps a native cutover to one value. */}}
+{{- if and .Values.rtc.native.enabled (not .Values.rtc.enabled) }}
+{{- fail "rtc.native.enabled needs rtc.enabled: native LiveKit tokens replace this chart's JWT service, which only renders with the RTC stack enabled" }}
+{{- end }}
+{{- $nativeEnv := dict }}
+{{- if .Values.rtc.native.enabled }}
+{{- $nativeEnv = .Values.rtc.native.envFromSecret | default .Values.rtc.livekit.envFromSecret }}
+{{- if not (and (hasKey $nativeEnv "LIVEKIT_KEY") (hasKey $nativeEnv "LIVEKIT_SECRET")) }}
+{{- fail "rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET: set both in rtc.native.envFromSecret (or rtc.livekit.envFromSecret) so the init container can substitute them into [global.livekit]" }}
+{{- end }}
+{{- end }}
+{{/* A key the release already declares through env/envFromSecret is not
+     duplicated; envRaw may override the same key and is left as the user
+     wrote it. */}}
+{{- $nativeSecretEnv := dict }}
+{{- range $key, $val := $nativeEnv }}
+{{- if not (or (hasKey $.Values.env $key) (hasKey $.Values.envFromSecret $key)) }}
+{{- $_ := set $nativeSecretEnv $key $val }}
+{{- end }}
+{{- end }}
+
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -108,7 +134,7 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - envsubst < /tmp/config-template/config.toml > /tmp/config/config.toml
-          {{- if or (.Values.env) (.Values.envRaw) (.Values.envFromSecret) }}
+          {{- if or (.Values.env) (.Values.envRaw) (.Values.envFromSecret) $nativeSecretEnv }}
           env:
           {{- range $key, $val := .Values.env }}
             - name: {{ $key }}
@@ -120,6 +146,13 @@ spec:
             {{- end }}
           {{- end }}
           {{- range $key, $val := .Values.envFromSecret }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ (split "/" $val)._0 }}
+                  key: {{ (split "/" $val)._1 }}
+          {{- end }}
+          {{- range $key, $val := $nativeSecretEnv }}
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:

@@ -304,6 +304,20 @@
         }
       }
     },
+    "rtcNativeSpec": {
+      "description": "Native LiveKit tokens (MSC4195). With it enabled the chart renders no JWT service; the key pair reaches tuwunel through the init container's envsubst environment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "envFromSecret": {
+          "$ref": "#/definitions/secretEnvMap"
+        }
+      }
+    },
     "probeSpec": {
       "description": "One exec probe against `tuwunel --health-check`. The timeout is per attempt, so the worst case is periodSeconds x failureThreshold.",
       "type": "object",
@@ -788,6 +802,9 @@
         },
         "gateway": {
           "$ref": "#/definitions/routeGatewaySpec"
+        },
+        "native": {
+          "$ref": "#/definitions/rtcNativeSpec"
         },
         "jwt": {
           "$ref": "#/definitions/rtcSidecarSpec"

@@ -28,12 +28,12 @@ tuwunel-helm/
 │   ├── dependabot.yml             # weekly, grouped GitHub Actions updates
 │   └── PULL_REQUEST_TEMPLATE.md   # what changed / how it was verified / checklist
 ├── charts/tuwunel/                # the chart
-│   ├── Chart.yaml                 # name tuwunel, version 2.0.2, appVersion v1.9.4, kubeVersion '>=1.31.0-0'
-│   ├── values.yaml                # defaults (server_name: "yourdomain.com", image.tag: v1.9.4)
+│   ├── Chart.yaml                 # name tuwunel, version 2.2.4, appVersion v2.1.0, kubeVersion '>=1.31.0-0'
+│   ├── values.yaml                # defaults (server_name: "yourdomain.com", image.tag: v2.1.0)
 │   ├── values.schema.json         # applied by every helm command
 │   ├── README.md                  # canonical value reference; ships inside the packaged chart
 │   ├── .helmignore                # excludes ci/ - fixtures never ship
-│   ├── ci/                        # 44 fixtures: 15 scenarios, 17 invalid, 12 invalid-render
+│   ├── ci/                        # 46 fixtures: 16 scenarios, 17 invalid, 13 invalid-render
 │   └── templates/
 │       ├── _helpers.tpl           # named templates (labels, fullname, ...)
 │       ├── NOTES.txt              # post-install notes
@@ -64,9 +64,9 @@ Three folders, one meaning each. The folder is the contract: a fixture in the wr
 
 | Folder | What the fixture must do | Owning job | Count |
 |---|---|---|---|
-| `charts/tuwunel/ci/*-values.yaml` | render `helm template` **and** start its image | `lint`, `runtime` | 15 |
+| `charts/tuwunel/ci/*-values.yaml` | render `helm template` **and** start its image | `lint`, `runtime` | 16 |
 | `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema` | 17 |
-| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema` | 12 |
+| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema` | 13 |
 
 ### Scenarios - `charts/tuwunel/ci/*-values.yaml`
 
@@ -79,16 +79,17 @@ Three folders, one meaning each. The folder is the contract: a fixture in the wr
 | `ipv4-only-values.yaml` | `config.global.address: 0.0.0.0` for a netns without a usable IPv6 stack; no PVC |
 | `minimal-values.yaml` | Smallest supported install: no Ingress, no RTC, `emptyDir` instead of a PVC |
 | `overrides-values.yaml` | Values that worked before `values.schema.json` existed: numeric and string CPU quantities, a quoted service port, a numeric init-container tag, extra/untyped env values, scheduling knobs, labels and annotations |
+| `rtc-native-values.yaml` | Native LiveKit token minting (`rtc.native.enabled: true`) with the credentials on `rtc.livekit.envFromSecret` only: no `<fullname>-jwt` objects, the compatibility `rtc_transports` entry in `config.toml`, and an RTC Ingress/HTTPRoute that carry only the `/` rule to LiveKit |
 | `rtc-pod-network-values.yaml` | LiveKit in pod network mode through a LoadBalancer: single `udp_port` and `externalTrafficPolicy: Local` |
 | `rtc-values.yaml` | RTC enabled with everything the chart derives left unset: no `well_known` block, no `LIVEKIT_URL` / `LIVEKIT_FULL_ACCESS_HOMESERVERS` / `LIVEKIT_JWT_BIND`, no `livekit.config.keys`, no `networkMode` |
 | `scheduled-backup-values.yaml` | Online backups with a per-minute schedule (`* * * * *`), so the runtime job starts the rendered sidecar and lets `crond` fire the job inside its wait window |
 | `server-name-excluded-values.yaml` | An apex served outside the cluster: `includeServerName: false` with a delegated domain and extra hosts on both exposure paths, so the Ingress rules, the `tls.hosts` list and the HTTPRoute hostnames carry the delegated domain and the extra hosts while the `server_name` rule and its host entries disappear |
-| `server-name-well-known-only-values.yaml` | A delegated install that wants the apex to be a discovery endpoint only: `serverNameWellKnownOnly: true` on both exposure paths, so the Ingress apex rule keeps only `/.well-known/matrix` and the Gateway apex route drops `/_matrix`, while the delegated catch-all, the extra hosts, the TLS hosts and the homeserver route stay as they are |
+| `server-name-well-known-only-values.yaml` | A delegated install that wants the apex to be a discovery endpoint only: `serverNameWellKnownOnly: true` on both exposure paths, so the Ingress apex rule keeps only `/.well-known/matrix` and the Gateway apex route drops `/_matrix` and `/_tuwunel`, while the delegated catch-all, the extra hosts, the TLS hosts and the homeserver route stay as they are |
 | `server-name-with-port-values.yaml` | A Matrix server name that carries a port (`matrix.ci.example:8448`) on both exposure paths at once: the Ingress rules and TLS hosts plus the HTTPRoute hostnames are rendered without the port (the extra host `alias.ci.example:8443` and the gateway hostname `alt.ci.example` go through the same helper), while `TUWUNEL_SERVER_NAME` and `config.toml` keep the configured value |
 | `service-loadbalancer-values.yaml` | The homeserver Service published by a cloud load balancer: `service.type: LoadBalancer` plus `loadBalancerSourceRanges`, which must render without the headless `clusterIP` |
 | `storage-and-backup-values.yaml` | S3-backed media storage plus online backups on the default `0 3 * * *` schedule; the runtime job falls back to the crontab's own signal for this one and expects a backup repository under `backup.path` |
 
-Two rules shape a scenario. It must render, and the `runtime` job starts its tuwunel container - which is why `overrides-values.yaml` pins `image.tag: v1.9.3` and the init-container tag: the runtime job starts that exact image. The backup sidecar is the one sidecar the runtime job starts, and only for a scenario whose rendered schedule can fire inside its wait window; nothing in CI installs a Gateway controller or a Gateway: the media routes are rendered and schema-validated, not exercised.
+Two rules shape a scenario. It must render, and the `runtime` job starts its tuwunel container - which is why `overrides-values.yaml` pins `image.tag: v1.9.4` and the init-container tag: the runtime job starts that exact image. The backup sidecar is the one sidecar the runtime job starts, and only for a scenario whose rendered schedule can fire inside its wait window; nothing in CI installs a Gateway controller or a Gateway: the media routes are rendered and schema-validated, not exercised.
 
 ### Schema-rejected fixtures - `charts/tuwunel/ci/invalid/`
 
@@ -101,7 +102,7 @@ Two rules shape a scenario. It must render, and the `runtime` job starts its tuw
 | `env-name-invalid.yaml` | `env` key `2FA_TOKEN` - a container env name Kubernetes refuses (`^[-._a-zA-Z][-._a-zA-Z0-9]*$`), which would otherwise reach the API server |
 | `extra-env-without-value.yaml` | `extraEnv` entry lacking `value` |
 | `image-pull-policy.yaml` | `image.pullPolicy: Sometimes` |
-| `image-repository-empty.yaml` | `image.repository: ""` - an empty repository renders `:v1.9.4`, which the kubelet refuses as `InvalidImageName` |
+| `image-repository-empty.yaml` | `image.repository: ""` - an empty repository renders `:v2.1.0`, which the kubelet refuses as `InvalidImageName` |
 | `image-tag-empty.yaml` | `image.tag: ""` - the tag is rendered verbatim after the `:` separator, so an empty one renders `ghcr.io/matrix-construct/tuwunel:` |
 | `ip-source-typo.yaml` | `config.global.ip_source: xforwarded_for` |
 | `persistence-access-mode.yaml` | `persistence.data.accessMode: ReadWriteManyy` |
@@ -126,6 +127,7 @@ Not every impossible value is a schema question. Rules that span two values belo
 | `include-server-name-false-ingress.yaml` | `includeServerName=false leaves the Ingress without a hostname` | the ingress template - the apex rule is the only one unless the delegated domain or `ingress.extraHosts` supplies another, and an Ingress with no rules routes nothing |
 | `rtc-livekit-port-empty.yaml` | `rtc.livekit.config.port` | the livekit service template - one value is the LiveKit container port, the Service port and the backend port of the RTC Ingress and the RTC HTTPRoute, and an empty one renders `port:`/`number:` (null) in all four |
 | `rtc-media-route-without-pod-mode.yaml` | `networkMode=pod` | the udproute template - in hostNetwork mode the media ports are node ports no Service fronts |
+| `rtc-native-without-secret.yaml` | `rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET` | the statefulset template - native minting reads the pair from `rtc.native.envFromSecret` (defaulting to `rtc.livekit.envFromSecret`) and fails a render that would leave the homeserver without the credentials |
 | `rtc-pod-udp-range.yaml` | `rtc.livekit.config.rtc.udp_port` | the livekit service template - a Kubernetes Service cannot expose a UDP port range |
 | `server-name-well-known-only-gateway.yaml` | `serverNameWellKnownOnly=true needs config.global.well_known.server` | the gateway HTTPRoute template - the apex route carries the apex alone, so with no delegated domain to hand the rest of the paths to, narrowing it to `/.well-known/matrix` would leave every other path unroutable |
 | `server-name-well-known-only-ingress.yaml` | `serverNameWellKnownOnly=true needs config.global.well_known.server` | the ingress template - the apex rule is the only rule there, so narrowing it to `/.well-known/matrix` would leave every other path unroutable |

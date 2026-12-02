@@ -122,7 +122,7 @@ its own.
 | `config.global.server_name` | string or number | unset | Compatibility key. If set, it must equal the top-level `server_name` or the render fails. |
 | `config.global.port` | string or integer | unset | Compatibility key. If set, it must equal `service.port` or the render fails. |
 | `config.global.tls` | table | `{}` | Server-side TLS, raw pass-through — the chart neither manages nor validates it. Ingress TLS is a separate value; see [Secrets and hardening](./security.md). |
-| `config.global.well_known` | table | `{}` | Client/server delegation and RTC discovery; the chart injects `livekit_url` here when RTC is enabled. |
+| `config.global.well_known` | table | `{}` | Client/server delegation and RTC discovery; the chart injects `livekit_url`, or `[global.livekit]` and the compatibility `rtc_transports` entry with native minting, when RTC is enabled. |
 | `config.global.ldap` | table | `{}` | LDAP configuration, pass-through. |
 
 Everything else under `config` — including the whole top level of upstream's file — is written
@@ -150,17 +150,19 @@ media_storage_providers = ["media_on_s3"]
 
 ### Keys the chart derives
 
-Four keys are injected **only when you have not set them yourself**, so your value always wins:
+Six keys are injected **only when you have not set them yourself**, so your value always wins:
 
 | Key | Injected when | Value |
 | --- | --- | --- |
-| `global.well_known.livekit_url` | `rtc.enabled` and `rtc.domain` are set, and you set neither `livekit_url` nor `rtc_transports` | `https://<rtc.domain>` |
+| `global.well_known.livekit_url` | `rtc.enabled` and `rtc.domain` are set, native minting is off, and you set neither `livekit_url` nor `rtc_transports` | `https://<rtc.domain>` |
+| `global.livekit` | `rtc.enabled`, `rtc.domain` and `rtc.native.enabled` are set, and you set no `global.livekit` | `url = "wss://<rtc.domain>"`, `api_key = "${LIVEKIT_KEY}"`, `api_secret = "${LIVEKIT_SECRET}"` |
+| `global.well_known.rtc_transports` | `rtc.enabled`, `rtc.domain` and `rtc.native.enabled` are set, and you set no `rtc_transports` | one `[[global.well_known.rtc_transports]]` entry: `type = "livekit"`, `url = "wss://<rtc.domain>"` |
 | `global.database_backup_path` | `backup.enabled` | `backup.path` |
 | `global.database_backups_to_keep` | `backup.enabled` | `backup.keep` |
 | `global.admin_signal_execute` | `backup.enabled` and `backup.scheduled` | `[<backup.command>]` (a TOML array) |
 
 Nothing else in the file is written or rewritten by the chart: the injection surface is exactly
-those four keys plus the two equality rules in [Validation](#validation). Backup keys and the
+those six keys plus the two equality rules in [Validation](#validation). Backup keys and the
 scheduled-backup signal are covered in [Backups and restore](./backups.md); the RTC injection in
 [Matrix RTC with LiveKit](./rtc.md).
 

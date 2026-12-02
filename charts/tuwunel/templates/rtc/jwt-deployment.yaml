@@ -1,4 +1,4 @@
-{{- if .Values.rtc.enabled -}}
+{{- if and .Values.rtc.enabled (not .Values.rtc.native.enabled) -}}
 {{/* lk-jwt-service 0.7.0 needs LIVEKIT_FULL_ACCESS_HOMESERVERS (it used to
      default to "*") and would fail every token request without it, so all three
      of these are derived from the chart's own values and only left alone when

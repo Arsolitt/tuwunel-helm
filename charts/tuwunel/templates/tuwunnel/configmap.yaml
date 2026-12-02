@@ -21,14 +21,36 @@
      surfaces, and the client API endpoint
      (/_matrix/client/unstable/org.matrix.msc4143/rtc/transports) is built from
      `livekit_url` alone - without it clients report "no transport available"
-     even when .well-known is correct. A value the user set is left alone:
-     rtc_transports is the escape hatch for a non-LiveKit focus. */}}
+     even when .well-known is correct. That is the chart's own JWT service, the
+     branch below; rtc.native advertises the same focus through rtc_transports
+     instead. A value the user set is left alone: rtc_transports is the escape
+     hatch for a non-LiveKit focus. */}}
 {{- if and .Values.rtc.enabled .Values.rtc.domain }}
 {{- $wk := (get $global "well_known" | default dict) }}
+{{- if .Values.rtc.native.enabled }}
+{{/* Native LiveKit: tuwunel reads the API key pair from its own [global.livekit]
+     table and serves the token endpoint itself, so the media server needs no
+     other registration. The client API endpoint (the MSC4143 transports query)
+     is still built from .well_known, so the same wss:// URL is advertised
+     there as a compatibility transport - Element Call 0.28.1/0.28.2 and
+     Element X 26.11 read it, 0.29+ reads m.livekit directly. A value the user
+     set is left alone, livekit_url included: a deployment that exports one
+     deliberately keeps pointing clients at it. */}}
+{{- if not (hasKey $global "livekit") }}
+{{- $_ := set $global "livekit" (dict "url" (printf "wss://%s" .Values.rtc.domain) "api_key" "${LIVEKIT_KEY}" "api_secret" "${LIVEKIT_SECRET}") }}
+{{- $injected = true }}
+{{- end }}
+{{- if not (hasKey $wk "rtc_transports") }}
+{{- $_ := set $wk "rtc_transports" (list (dict "type" "livekit" "url" (printf "wss://%s" .Values.rtc.domain))) }}
+{{- $_ := set $global "well_known" $wk }}
+{{- $injected = true }}
+{{- end }}
+{{- else }}
 {{- if not (or (hasKey $wk "livekit_url") (hasKey $wk "rtc_transports")) }}
 {{- $_ := set $wk "livekit_url" (printf "https://%s" .Values.rtc.domain) }}
 {{- $_ := set $global "well_known" $wk }}
 {{- $injected = true }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{/* Backups are configured in exactly one place: the volume the chart mounts

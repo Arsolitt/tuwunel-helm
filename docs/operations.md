@@ -246,8 +246,10 @@ RTC deployments expose their own component labels when `rtc.enabled` is set:
 
 ```console
 $ kubectl logs -l app.kubernetes.io/component=rtc-livekit
-$ kubectl logs -l app.kubernetes.io/component=rtc-jwt
+$ kubectl logs -l app.kubernetes.io/component=rtc-jwt   # only without rtc.native.enabled
 ```
+
+With `rtc.native.enabled` there is no `rtc-jwt` workload: the token endpoint and the webhook are the homeserver's, so read `<fullname>-0` instead.
 
 Details are in [Matrix RTC with LiveKit](./rtc.md).
 
@@ -257,7 +259,7 @@ Details are in [Matrix RTC with LiveKit](./rtc.md).
 
 Scale-up attempts also do not stick: `kubectl scale` is not a control surface the chart honours, because the next `helm upgrade` writes `replicas: 1` back from the render. The one sanctioned scale is to zero for a maintenance window, and the [restore recipe](./backups.md) uses exactly that (`--replicas=0`, do the work, then `--replicas=1`).
 
-Both RTC Deployments are pinned to one replica as well. LiveKit cannot be scaled behind the chart: with the default `hostNetwork` mode its ports are node ports on the node it lands on, which is also why its strategy is `Recreate` rather than a rolling update.
+The RTC Deployments are pinned to one replica as well (with native minting only LiveKit's exists). LiveKit cannot be scaled behind the chart: with the default `hostNetwork` mode its ports are node ports on the node it lands on, which is also why its strategy is `Recreate` rather than a rolling update.
 
 ## Routine maintenance table
 

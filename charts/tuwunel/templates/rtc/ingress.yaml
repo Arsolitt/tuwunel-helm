@@ -33,6 +33,10 @@ spec:
     - host: {{ .Values.rtc.domain }}
       http:
         paths:
+          {{- /* Native LiveKit has no JWT service to route these to; tuwunel
+                 serves the token endpoint under /_tuwunel on the homeserver
+                 host, so only the media server stays on this rule. */}}
+          {{- if not .Values.rtc.native.enabled }}
           {{- range $jwtPaths }}
           - path: {{ . }}
             pathType: Prefix
@@ -41,6 +45,7 @@ spec:
                 name: {{ $fullName }}-jwt
                 port:
                   number: 8080
+          {{- end }}
           {{- end }}
           - path: /
             pathType: Prefix

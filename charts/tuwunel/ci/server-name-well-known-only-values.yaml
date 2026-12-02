@@ -6,15 +6,17 @@
 # Two things are visible here. The chart renders a route for the apex host
 # whenever it serves that host next to a delegated domain - with or without
 # serverNameWellKnownOnly - because the two host roles have different path sets;
-# this value only narrows the apex one, from /.well-known/matrix and /_matrix
-# down to /.well-known/matrix alone. Neither shape claims `/` on the apex: the
-# root stays free for a route the operator attaches for whatever else the apex
-# serves, and the Ingress rule is built the same way.
+# this value only narrows the apex one, from /.well-known/matrix, /_matrix and
+# /_tuwunel down to /.well-known/matrix alone. Neither shape claims `/` on the
+# apex: the root stays free for a route the operator attaches for whatever else
+# the apex serves, and the Ingress rule is built the same way.
 #
-# The value is opt-in because the default keeps /_matrix: a client or a script
-# that talks to server_name directly, skipping discovery, would lose the client
-# API otherwise. matrix.ci.example - the delegated domain - keeps the catch-all
-# on both exposure paths.
+# The value is opt-in because the default keeps /_matrix and /_tuwunel: a
+# client or a script that talks to server_name directly, skipping discovery,
+# would lose the client API otherwise, and /_tuwunel carries the SSO callback,
+# the built-in OIDC endpoints, the LiveKit webhook and the server-version
+# endpoint. matrix.ci.example - the delegated domain - keeps the catch-all on
+# both exposure paths.
 #
 # Exactly two hostnames are configured here - no ingress.extraHosts and no
 # gateway.hostnames - which is what lets the CI step assert that the apex is on
