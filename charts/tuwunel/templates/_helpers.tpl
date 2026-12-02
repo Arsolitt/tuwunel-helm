@@ -203,7 +203,7 @@ both maps, so the message names them both.
 Usage: {{ include "tuwunel.assertNoReservedLabels" (default (dict) .Values.extraLabels) }}
 */}}
 {{- define "tuwunel.assertNoReservedLabels" -}}
-  {{- $reserved := list "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "helm.sh/chart" -}}
+  {{- $reserved := list "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "app.kubernetes.io/managed-by" "helm.sh/chart" -}}
   {{- range $key, $value := (default (dict) .) -}}
     {{- if has $key $reserved -}}
       {{- fail (printf "extraLabels and podLabels must not set the reserved label %q (value %q): the chart renders it from the release, and a second key would duplicate it" $key $value) -}}
@@ -438,13 +438,16 @@ Usage: {{ include "tuwunel.assertServiceTransition" . }}
     {{- $liveIP := dig "spec" "clusterIP" "" $live -}}
     {{- $type := .Values.service.type | default "ClusterIP" | toString -}}
     {{- $wantedIP := .Values.service.clusterIP | default "" | toString -}}
-    {{- $headlessRender := and (not (has $type (list "NodePort" "LoadBalancer"))) (or (eq $wantedIP "None") (eq $wantedIP "")) -}}
     {{- $renderedIP := "" -}}
     {{- if eq $type "ClusterIP" -}}
       {{- $renderedIP = $wantedIP -}}
     {{- else if and $wantedIP (ne $wantedIP "None") -}}
       {{- $renderedIP = $wantedIP -}}
     {{- end -}}
+    {{- /* Mirror what the Service template renders: only an explicit ClusterIP
+           None is headless. An empty clusterIP on a ClusterIP Service asks the
+           cluster for a VIP, and the other types omit the field entirely. */ -}}
+    {{- $headlessRender := eq $renderedIP "None" -}}
     {{- $liveHeadless := eq $liveIP "None" -}}
     {{- $liveVIP := and $liveIP (ne $liveIP "None") -}}
     {{- if and $liveHeadless (not $headlessRender) -}}

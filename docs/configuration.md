@@ -508,7 +508,7 @@ this table is the behaviour that matters when you turn one on.
 | `podDisruptionBudget.enabled` | `false` | Renders a `policy/v1` PDB named `<fullname>`. Set exactly one of `minAvailable`/`maxUnavailable` (the render refuses both, or neither); with one replica a `minAvailable` bound blocks node drains. |
 | `networkPolicy.enabled` | `false` | Renders a `networking.k8s.io/v1` NetworkPolicy selecting every pod of the release, with your raw `networkPolicy.ingress`/`egress` rules passed through. Refused together with `rtc.livekit.networkMode: hostNetwork`, where a CNI policy would not apply. |
 | `metrics.serviceMonitor.enabled` | `false` | Renders a `monitoring.coreos.com/v1` ServiceMonitor for the LiveKit `/metrics` endpoint. Requires `rtc.enabled: true` (the render refuses it otherwise); `interval` and `scrapeTimeout` are Prometheus durations (`30s`, `1m`). |
-| `rtc.livekit.podSecurityContext` | non-root, uid/gid 1000, `RuntimeDefault` seccomp | Pod-level context for the LiveKit Deployment. Extra fields are allowed. |
+| `rtc.livekit.podSecurityContext` | non-root, uid/gid 1000, `RuntimeDefault` seccomp | Pod-level context for the LiveKit Deployment. Extra fields are allowed. Both this and `securityContext` are required: setting either to `null` removes it and the schema refuses the install. |
 | `rtc.livekit.securityContext` | no privilege escalation, read-only root filesystem, `ALL` capabilities dropped | Container-level context for LiveKit. Override either object when a privileged port (LiveKit's own TURN on 53/3478/5349, for example) has to be bound. |
 
 The two retention values are deliberately separate: a database claim and a backup claim protect

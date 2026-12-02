@@ -133,6 +133,117 @@
       "depNameTemplate": "datreeio/CRDs-catalog",
       "packageNameTemplate": "https://github.com/datreeio/CRDs-catalog",
       "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "description": "Helm 3 compatibility version pinned in the CI workflow env block",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/ci\\.yaml$/"
+      ],
+      "matchStrings": [
+        "HELM3_VERSION: (?<currentValue>3\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "helm/helm",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$",
+      "allowedVersions": "<4.0.0"
+    },
+    {
+      "customType": "regex",
+      "description": "kind version pinned in the CI workflow env block",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/ci\\.yaml$/"
+      ],
+      "matchStrings": [
+        "KIND_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "kubernetes-sigs/kind",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "kubectl version pinned in the CI workflow env block",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/ci\\.yaml$/"
+      ],
+      "matchStrings": [
+        "KUBECTL_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "kubernetes/kubernetes",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "chart-releaser binary version pinned in the CI workflow env block",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/ci\\.yaml$/"
+      ],
+      "matchStrings": [
+        "CHART_RELEASER_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "helm/chart-releaser",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "tuwunel image in the weekly Trivy matrix (mirrors values.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/security\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- ghcr\\.io/matrix-construct/tuwunel:(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "ghcr.io/matrix-construct/tuwunel",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "dibi/envsubst image in the weekly Trivy matrix (mirrors values.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/security\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- dibi/envsubst:(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "dibi/envsubst",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "busybox image in the weekly Trivy matrix (mirrors values.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/security\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- busybox:(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "busybox",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "lk-jwt-service image in the weekly Trivy matrix (mirrors values.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/security\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- ghcr\\.io/element-hq/lk-jwt-service:(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "ghcr.io/element-hq/lk-jwt-service",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "livekit-server image in the weekly Trivy matrix (mirrors values.yaml)",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/security\\.yaml$/"
+      ],
+      "matchStrings": [
+        "- livekit/livekit-server:(?<currentValue>[^\\s]+)"
+      ],
+      "depNameTemplate": "livekit/livekit-server",
+      "datasourceTemplate": "docker"
     }
   ]
 }

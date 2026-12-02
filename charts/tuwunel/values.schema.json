@@ -910,12 +910,12 @@
             "interval": {
               "description": "Scrape interval, a Prometheus duration (for example 30s or 1m).",
               "type": "string",
-              "pattern": "^[0-9]+(ms|s|m|h)$"
+              "pattern": "^([0-9]+(ms|s|m|h))+$"
             },
             "scrapeTimeout": {
               "description": "Per-scrape timeout, a Prometheus duration (for example 10s or 1m).",
               "type": "string",
-              "pattern": "^[0-9]+(ms|s|m|h)$"
+              "pattern": "^([0-9]+(ms|s|m|h))+$"
             },
             "labels": {
               "$ref": "#/definitions/stringMap"
@@ -971,6 +971,7 @@
           "description": "LiveKit media server. Shares the sidecar shape with rtc.jwt plus LiveKit-specific settings.",
           "type": "object",
           "additionalProperties": false,
+          "required": ["podSecurityContext", "securityContext"],
           "properties": {
             "image": {
               "$ref": "#/definitions/imageSpec"

@@ -161,9 +161,9 @@ Rules that keep this honest:
   Dependabot bumps the actions, Renovate the image tags and tool versions.
 - Four fixture categories, one meaning each: `charts/tuwunel/ci/*-values.yaml` must render **and**
   have its image started (22 fixtures), `ci/render-only/*.yaml` must render but is never started
-  (3), `ci/invalid/*.yaml` must be rejected by `values.schema.json` (31), and
+  (3), `ci/invalid/*.yaml` must be rejected by `values.schema.json` (32), and
   `ci/invalid-render/*.yaml` must be rejected by a template `fail`, naming the value in its
-  `# expect-error:` line (35). `lint`/`lint-helm3` cover the positive categories, `runtime` starts
+  `# expect-error:` line (36). `lint`/`lint-helm3` cover the positive categories, `runtime` starts
   only `ci/*-values.yaml`, and a fixture in the wrong folder makes the job that owns it fail, not
   pass.
 - The chart defaults are a supported configuration, so `lint` renders and validates them next to

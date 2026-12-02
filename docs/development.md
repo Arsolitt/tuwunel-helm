@@ -39,7 +39,7 @@ tuwunel-helm/
 │   ├── LICENSE                    # GPL-3.0, shipped in the .tgz
 │   ├── icon.svg                   # shipped in the .tgz and referenced by Chart.yaml
 │   ├── .helmignore                # excludes ci/ - fixtures never ship
-│   ├── ci/                        # 91 fixtures: 22 scenarios, 3 render-only, 31 invalid, 35 invalid-render
+│   ├── ci/                        # 93 fixtures: 22 scenarios, 3 render-only, 32 invalid, 36 invalid-render
 │   └── templates/
 │       ├── _helpers.tpl           # named templates (labels, fullname, ...)
 │       ├── NOTES.txt              # post-install notes
@@ -76,8 +76,8 @@ Four folders, one meaning each. The folder is the contract: a fixture in the wro
 |---|---|---|---|
 | `charts/tuwunel/ci/*-values.yaml` | render `helm template` **and** start its image | `lint`, `lint-helm3`, `schema`, `runtime` | 22 |
 | `charts/tuwunel/ci/render-only/*.yaml` | render `helm template`; its image is never started | `lint`, `lint-helm3` | 3 |
-| `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema`, `lint-helm3` | 31 |
-| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema`, `lint-helm3` | 35 |
+| `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema`, `lint-helm3` | 32 |
+| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema`, `lint-helm3` | 36 |
 
 `runtime` starts only `ci/*-values.yaml`; every `ci/render-only/*.yaml` file is rendered and schema-validated but never started, because its volumes reference claims a Docker-only runner cannot mount (or its command exits instead of serving). `lint` renders and schema-validates both positive categories, including the chart defaults.
 
