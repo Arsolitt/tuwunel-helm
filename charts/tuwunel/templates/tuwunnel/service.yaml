@@ -1,6 +1,7 @@
-{{- /* A Service's clusterIP is immutable, so a type/clusterIP change the API
-       server would refuse is caught before anything is applied - lookup is empty
-       under helm template and lint, so CI never sees this. */}}
+{{- /* A Service's clusterIP and loadBalancerClass are immutable, so a
+       type/clusterIP/loadBalancerClass change the API server would refuse is
+       caught before anything is applied - lookup is empty under helm template
+       and lint, so CI never sees this. */}}
 {{- include "tuwunel.assertServiceTransition" . -}}
 apiVersion: v1
 kind: Service

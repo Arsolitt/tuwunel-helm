@@ -1,0 +1,9 @@
+# MUST be rejected: native is a required member of the rtc block. Null deletes
+# the default, so the rtc object's required list refuses the missing key instead
+# of the templates reading nil fields.
+#
+# expect-error: rtc.native
+server_name: matrix.ci.example
+
+rtc:
+  native: null

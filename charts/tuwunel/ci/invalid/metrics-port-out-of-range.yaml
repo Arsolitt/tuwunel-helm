@@ -1,0 +1,9 @@
+# MUST be rejected: the LiveKit metrics port is pinned to the TCP port range. A
+# value past 65535 renders an invalid port everywhere it is used.
+#
+# expect-error: metrics.serviceMonitor.port
+server_name: matrix.ci.example
+
+metrics:
+  serviceMonitor:
+    port: 70000

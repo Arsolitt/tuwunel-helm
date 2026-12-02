@@ -1,0 +1,4 @@
+server_name: matrix.ci.example
+config:
+  global:
+    log: "info,tuwunel=debug"

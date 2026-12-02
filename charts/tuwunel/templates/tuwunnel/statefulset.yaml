@@ -31,13 +31,13 @@
      mounted volume: a path outside /data and the extra mounts disappears with
      the container (or fails at startup). backup.path is only mounted when
      backups are enabled, so it is only a mount collision then. */}}
-{{- $databasePath := get $global "database_path" | default "/data/db" }}
+{{- $databasePath := include "tuwunel.normalizePath" (get $global "database_path" | default "/data/db") }}
 {{- include "tuwunel.assertDatabasePath" (dict "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
 {{- $backupPath := "" }}
 {{- if .Values.backup.enabled }}
 {{- $backupPath = .Values.backup.path }}
 {{- end }}
-{{- include "tuwunel.assertMountPaths" (dict "backupPath" $backupPath "extraMounts" .Values.extraVolumeMounts) }}
+{{- include "tuwunel.assertMountPaths" (dict "backupPath" $backupPath "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
 
 {{/* The sidecar container and its crontab volume are gated on backup.scheduled,
      but the ConfigMap they mount belongs to the backups-enabled render: a
@@ -201,7 +201,7 @@ spec:
             - mountPath: /tmp
               name: tmp
             {{- if .Values.backup.enabled }}
-            - mountPath: {{ .Values.backup.path }}
+            - mountPath: {{ include "tuwunel.normalizePath" .Values.backup.path }}
               name: backup
             {{- end }}
             {{- with .Values.extraVolumeMounts }}

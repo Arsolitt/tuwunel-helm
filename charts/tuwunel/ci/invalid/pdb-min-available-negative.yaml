@@ -1,0 +1,8 @@
+# MUST be rejected: a PDB bound cannot be negative. The schema pins the integer
+# form to >= 0.
+#
+# expect-error: podDisruptionBudget.minAvailable
+server_name: matrix.ci.example
+
+podDisruptionBudget:
+  minAvailable: -1

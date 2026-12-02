@@ -1,0 +1,7 @@
+# MUST be rejected: networkPolicy is a required top-level block. Null deletes the
+# defaults, so the schema's required entry refuses the missing object instead of
+# the templates reading nil fields.
+#
+# expect-error: networkPolicy
+server_name: matrix.ci.example
+networkPolicy: null

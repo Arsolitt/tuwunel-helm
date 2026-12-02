@@ -4,10 +4,6 @@
 {{- $ingressPath := .Values.ingress.path -}}
 {{- $includeServerName := .Values.includeServerName -}}
 {{- $wellKnownOnly := .Values.serverNameWellKnownOnly -}}
-{{- /* server_name is a Matrix name and may carry a port (`matrix.example.com:8448`),
-       which the host fields below must not - tuwunel.host drops it (and refuses
-       a scheme). Normalised once and used for every rule and TLS host. */}}
-{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) }}
 {{- $delegatedDomain := "" }}
 {{- /* config.global is a free-form passthrough map, so `config: {global: null}`
        is valid values: reading it defensively keeps a nulled block from
@@ -21,10 +17,22 @@
        It is an apex-side name, never a wildcard. */}}
 {{- $delegatedDomain = include "tuwunel.host" (dict "value" $isDelegatedDomain "label" "config.global.well_known.server" "allowWildcard" false) }}
 {{- end }}
+{{- /* server_name is a Matrix name and may carry a port (`matrix.example.com:8448`),
+       which the host fields below must not - tuwunel.host drops it (and refuses
+       a scheme). It is only validated while includeServerName renders it:
+       excluded, it reaches no rule or TLS host, so a legal Matrix name that is
+       not a DNS hostname (an IPv6 literal) must not block the render. The
+       delegated host and ingress.extraHosts are always rendered when present,
+       so they are always validated. */}}
+{{- $serverNameHost := "" }}
+{{- $selfDelegated := false }}
+{{- if $includeServerName }}
+{{- $serverNameHost = include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) }}
 {{- /* A delegation to the apex itself is a legal configuration, but the two
        hosts are then the same host: one rule carries both roles, and its host
        must not appear twice in the TLS list either. */}}
-{{- $selfDelegated := and $isDelegatedDomain (eq $delegatedDomain $serverNameHost) }}
+{{- $selfDelegated = and $isDelegatedDomain (eq $delegatedDomain $serverNameHost) }}
+{{- end }}
 {{- $extraHosts := list }}
 {{- range .Values.ingress.extraHosts }}
 {{- /* Extra hostnames are aliases the operator points at this Ingress, so a

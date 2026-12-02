@@ -1,0 +1,9 @@
+# Render-only: the values schema accepts any whitespace between the cron fields,
+# and the crontab template collapses every run to one space before it writes the
+# spool line. The output is the canonical `0 3 * * * pkill -USR2 -x tuwunel`.
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  scheduled: true
+  schedule: "0  3 * * *"

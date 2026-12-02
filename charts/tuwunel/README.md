@@ -141,7 +141,7 @@ The following tables list the configurable parameters of the tuwunel chart and t
 | `busybox.image.pullPolicy`         | busybox pull policy                                                                         | `IfNotPresent`                     |
 | `imagePullSecrets`                 | Pull secrets for the StatefulSet, both RTC Deployments and the `helm test` pod              | `[]`                               |
 | `serviceAccount.create`            | Create the chart's ServiceAccount; the pods run as it                                       | `true`                             |
-| `serviceAccount.name`              | ServiceAccount name; empty uses `<fullname>` when `create` is true                          | `""`                               |
+| `serviceAccount.name`              | ServiceAccount name; empty uses `<fullname>` with `create: true` and the namespace default account with `create: false` | `""`                               |
 | `serviceAccount.automountServiceAccountToken` | Mount an API token into the pods; the workloads do not call the API server                  | `false`                            |
 
 With `serviceAccount.create: true` the chart renders a ServiceAccount named
@@ -231,7 +231,7 @@ The `config` section is converted directly into the tuwunel configuration file. 
 | `config.global.allow_federation`            | Whether to allow federating with other Matrix servers                                       | `false`                  |
 | `config.global.trusted_servers`             | Servers to trust when federating                                                            | `[]`                     |
 | `config.global.tls`                         | TLS configuration                                                                           | `{}`                     |
-| `config.global.log`                         | Log level: `trace`, `debug`, `info`, `warn`, `error`                                        | `info`                   |
+| `config.global.log`                         | Log level: `trace`, `debug`, `info`, `warn`, `error`, or a tracing-subscriber directive list such as `info,tuwunel=debug` | `info`                   |
 | `config.global.ip_source`                   | Where the client IP is read from (`connect_info` plus 7 header sources); see below          | unset (`connect_info`)   |
 | `config.global.ip_source_trusted_subnets`   | CIDRs that keep their connection address instead of `ip_source`                             | unset (`[]`)             |
 | `config.global.db_pool_max_workers`         | RocksDB thread pool size; upstream default 2048 can exceed the pod task limit                | unset (upstream `2048`)  |
@@ -778,8 +778,8 @@ the environment, so a values edit rolls the pod.
 | Parameter                          | Description                                                          | Default |
 | ---------------------------------- | -------------------------------------------------------------------- | ------- |
 | `podDisruptionBudget.enabled`      | Render a PodDisruptionBudget for the homeserver pod                  | `false` |
-| `podDisruptionBudget.minAvailable` | Pods that must stay available (integer or percentage); set it or `maxUnavailable` | `1` |
-| `podDisruptionBudget.maxUnavailable` | Pods that may be unavailable (integer or percentage); set it or `minAvailable` | `""` |
+| `podDisruptionBudget.minAvailable` | Pods that must stay available: a non-negative integer or a 0-100% string; set it or `maxUnavailable` | `1` |
+| `podDisruptionBudget.maxUnavailable` | Pods that may be unavailable: a non-negative integer or a 0-100% string; set it or `minAvailable` | `""` |
 | `networkPolicy.enabled`            | Render a NetworkPolicy selecting every pod of the release            | `false` |
 | `networkPolicy.ingress`            | Additional ingress rules, passed through with `toYaml`               | `[]`    |
 | `networkPolicy.egress`             | Additional egress rules, passed through with `toYaml`                | `[]`    |
@@ -806,6 +806,7 @@ that looks effective while host traffic stays open; use `pod` mode or leave the 
 | Parameter                              | Description                                                          | Default |
 | -------------------------------------- | -------------------------------------------------------------------- | ------- |
 | `metrics.serviceMonitor.enabled`       | Render a ServiceMonitor for the LiveKit Service                      | `false` |
+| `metrics.serviceMonitor.port`          | TCP port LiveKit serves Prometheus metrics on; exposed as the metrics Service port | `6789` |
 | `metrics.serviceMonitor.interval`      | Scrape interval                                                      | `30s`   |
 | `metrics.serviceMonitor.scrapeTimeout` | Per-scrape timeout                                                   | `10s`   |
 | `metrics.serviceMonitor.labels`        | Extra labels for the ServiceMonitor (the Prometheus selector)        | `{}`    |

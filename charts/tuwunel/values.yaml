@@ -81,8 +81,9 @@ busybox:
 ## Pull secrets for every pod the chart creates
 imagePullSecrets: []
 
-## Service account for the chart's pods. With create: false, name must name an
-## existing ServiceAccount (an empty name then means the release fullname).
+## Service account for the chart's pods. With create: true an empty name uses the
+## release fullname; with create: false an empty name means the namespace default
+## account, and a non-empty one has to name an existing ServiceAccount.
 serviceAccount:
   create: true
   name: ""
@@ -146,8 +147,9 @@ config:
     allow_federation: false
     trusted_servers: []
     tls: {}
-    ## Log level: trace, debug, info, warn, error. "info" is the default.
-    ## There is no RUST_LOG knob in tuwunel; this key is the one that works.
+    ## Log level: trace, debug, info, warn, error, or a tracing-subscriber
+    ## directive list such as "info,tuwunel=debug". "info" is the default. There
+    ## is no RUST_LOG knob in tuwunel; this key is the one that works.
     log: "info"
     ## Where the client IP is read from when tuwunel sits behind an ingress or a
     ## reverse proxy. Unset means "connect_info": the address of whoever opened
@@ -417,7 +419,9 @@ affinity: {}
 
 ## Pod disruption budget. Disabled by default: a one-replica StatefulSet cannot
 ## satisfy minAvailable while a node drains, so enabling this on a single replica
-## blocks eviction. Set minAvailable or maxUnavailable, not both.
+## blocks eviction. Each bound is a non-negative integer or a percentage string
+## from 0% to 100%; an empty string means unset. Set minAvailable or
+## maxUnavailable, not both.
 podDisruptionBudget:
   enabled: false
   minAvailable: 1
@@ -435,6 +439,9 @@ networkPolicy:
 metrics:
   serviceMonitor:
     enabled: false
+    ## TCP port LiveKit serves Prometheus metrics on; injected as prometheus.port
+    ## and exposed as the metrics Service port when the ServiceMonitor is enabled.
+    port: 6789
     interval: 30s
     scrapeTimeout: 10s
     labels: {}

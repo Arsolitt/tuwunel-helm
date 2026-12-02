@@ -1,0 +1,9 @@
+# MUST be rejected: a PDB bound is an integer or a 0-100% string, and "half" is
+# neither. The schema refuses it instead of the API server rejecting the
+# rendered PodDisruptionBudget.
+#
+# expect-error: podDisruptionBudget.minAvailable
+server_name: matrix.ci.example
+
+podDisruptionBudget:
+  minAvailable: "half"

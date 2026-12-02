@@ -5,14 +5,16 @@
 {{- if not $refs -}}
 {{- fail "gateway.enabled needs gateway.parentRefs: the chart renders HTTPRoutes that attach to a Gateway you run, it does not create one" -}}
 {{- end -}}
+{{- $includeServerName := .Values.includeServerName -}}
 {{- /* The hostname lists are built from server_name (dropped when
        includeServerName is false), the delegated host and gateway.hostnames.
        The delegated host is derived the same way the Ingress derives it, but
        defensively: `config: {}` is a valid values set, so a missing global or
-       well_known block must not abort the render. Every hostname goes through
-       tuwunel.host, which drops a Matrix server name's port and refuses a
-       scheme - server_name goes through it whether or not it is included, so a
-       scheme in it fails the render either way.
+       well_known block must not abort the render. Every rendered hostname goes
+       through tuwunel.host, which drops a Matrix server name's port and refuses
+       a scheme. server_name is validated only while includeServerName renders
+       it: excluded, it reaches no host field, and a legal Matrix name that is
+       not a DNS hostname (an IPv6 literal) must not block the render.
 
        Two lists come out of this. The homeserver route takes the delegated host
        and gateway.hostnames with its catch-all; server_name gets a list of its
@@ -24,13 +26,25 @@
        includeServerName=false the apex is in no route at all. */}}
 {{- $wellKnown := (get (get .Values.config "global" | default dict) "well_known" | default dict) -}}
 {{- $delegated := get $wellKnown "server" -}}
-{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) }}
+{{- $serverNameHost := "" -}}
+{{- $delegatedHost := "" -}}
+{{- if $includeServerName -}}
+{{- $serverNameHost = include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) -}}
+{{- end -}}
+{{- if $delegated -}}
+{{- $delegatedHost = include "tuwunel.host" (dict "value" $delegated "label" "config.global.well_known.server" "allowWildcard" false) -}}
+{{- end -}}
 {{- $hostnames := list -}}
 {{- $apexHostnames := list -}}
-{{- if .Values.includeServerName -}}
+{{- if $includeServerName -}}
 {{- if $delegated }}{{ $apexHostnames = append $apexHostnames $serverNameHost }}{{ else }}{{ $hostnames = append $hostnames $serverNameHost }}{{ end -}}
 {{- end -}}
-{{- if $delegated }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" $delegated "label" "config.global.well_known.server" "allowWildcard" false)) }}{{ end -}}
+{{- if $delegated }}{{ $hostnames = append $hostnames $delegatedHost }}{{ end -}}
+{{- /* A delegation to the apex itself is a legal configuration: both routes
+       then carry the same host, and the narrowing flag decides whether the
+       apex route may claim only discovery on it - refused below when it can
+       not. */ -}}
+{{- $selfDelegated := and $delegated (eq $delegatedHost $serverNameHost) -}}
 {{- /* gateway.hostnames are further names for the homeserver route, aliases the
        operator points at the listener, so a wildcard is meaningful here. */}}
 {{- range .Values.gateway.hostnames }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" . "label" "gateway.hostnames" "allowWildcard" true)) }}{{ end -}}
@@ -53,11 +67,19 @@
        so it needs a delegated domain: without one the apex is the only hostname
        the exposure has, and dropping /_matrix from the route that serves it
        would leave the client API unroutable. The Ingress refuses the same
-       values the same way. A delegated domain that is the apex itself (a
-       self-delegation) is not special-cased: its catch-all keeps serving every
-       path, so the two routes still cover the host between them. */}}
+       values the same way. */}}
 {{- if and $wellKnownOnly (not $delegated) -}}
 {{- fail "serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only hostname the route serves, so narrowing it to /.well-known/matrix would leave every other path unroutable" -}}
+{{- end -}}
+{{- /* A self-delegation collapses the two routes onto one host: the homeserver
+       route is a catch-all and the apex route keeps the same host for its own
+       paths, so the only host cannot be narrowed to discovery. Leaving the
+       value on would silently serve /_matrix from the catch-all, which is
+       exactly what serverNameWellKnownOnly was meant to stop, and the Ingress
+       refuses the same values the same way. Self-delegation alone is legal:
+       ci/gateway-values.yaml is that configuration and keeps rendering. */}}
+{{- if and $wellKnownOnly $includeServerName $selfDelegated -}}
+{{- fail (printf "serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (%q); set config.global.well_known.server to a different host or disable serverNameWellKnownOnly" $serverNameHost) -}}
 {{- end -}}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

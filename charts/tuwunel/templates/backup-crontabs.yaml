@@ -1,5 +1,4 @@
 {{- if and .Values.backup.enabled .Values.backup.scheduled }}
-{{- include "tuwunel.assertCron" .Values.backup.schedule }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -14,5 +13,5 @@ data:
   # StatefulSet). The sidecar shares the pod's PID namespace, so the job's
   # signal reaches the server, which answers it by running admin_signal_execute.
   root: |
-    {{ .Values.backup.schedule }} pkill -USR2 -x tuwunel
+    {{ include "tuwunel.cronNormalized" .Values.backup.schedule }} pkill -USR2 -x tuwunel
 {{- end }}

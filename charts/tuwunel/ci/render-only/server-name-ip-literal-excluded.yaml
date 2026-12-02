@@ -1,0 +1,18 @@
+# Render-only: an IPv6 literal is a legal Matrix server name, but it is not a
+# DNS hostname and tuwunel.host refuses to render it into a host field.
+# includeServerName: false means the apex is never emitted - the Ingress rule
+# comes from ingress.extraHosts instead - so server_name is never validated as a
+# host and the render must succeed. TUWUNEL_SERVER_NAME still carries the
+# literal; no host field does.
+server_name: "[2001:db8::5]:8448"
+
+includeServerName: false
+
+ingress:
+  enabled: true
+  class: nginx
+  extraHosts:
+    - matrix.ci.example
+
+gateway:
+  enabled: false

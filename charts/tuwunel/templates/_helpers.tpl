@@ -240,11 +240,17 @@ values, comma lists, `a-b` ranges, and `/step` on `*` or a range, checks each
 field's bounds and rejects reversed ranges and zero steps. Month and weekday
 names are not accepted: the chart documents numeric cron only.
 
-Usage: {{ include "tuwunel.assertCron" .Values.backup.schedule }}
+The values schema accepts any whitespace between the fields (and a block scalar
+adds a trailing newline), while busybox crond splits a spool line on single
+spaces: `0  3 * * *` would reach the crontab as six fields and the job would
+never fire. So every whitespace run is collapsed before validation, and the
+caller writes the returned expression rather than the configured string.
+
+Usage: {{ include "tuwunel.cronNormalized" .Values.backup.schedule }}
 */}}
-{{- define "tuwunel.assertCron" -}}
+{{- define "tuwunel.cronNormalized" -}}
   {{- $expr := . | toString -}}
-  {{- $fields := splitList " " (trim $expr) -}}
+  {{- $fields := splitList " " (regexReplaceAll "\\s+" (trim $expr) " ") -}}
   {{- if ne (len $fields) 5 -}}
     {{- fail (printf "backup.schedule must be a five-field cron expression, got %d fields: %q" (len $fields) $expr) -}}
   {{- end -}}
@@ -299,7 +305,18 @@ Usage: {{ include "tuwunel.assertCron" .Values.backup.schedule }}
       {{- end -}}
     {{- end -}}
   {{- end -}}
-{{- end -}}
+  {{- join " " $fields -}}
+{{- end }}
+
+{{/*
+Validate a cron expression without returning it (kept for callers that only
+need the check; the crontab template uses `tuwunel.cronNormalized`).
+
+Usage: {{ include "tuwunel.assertCron" .Values.backup.schedule }}
+*/}}
+{{- define "tuwunel.assertCron" -}}
+  {{- $_ := include "tuwunel.cronNormalized" . -}}
+{{- end }}
 
 {{/*
 Turn a CPU limit into a positive Tokio worker count.
@@ -456,7 +473,55 @@ Usage: {{ include "tuwunel.assertServiceTransition" . }}
     {{- if and $liveVIP (or (eq $renderedIP "None") (and $renderedIP (ne $renderedIP $liveIP))) -}}
       {{- fail (printf "service.type=%q/service.clusterIP=%q cannot replace the live Service %q (clusterIP %q): a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:\n\n  kubectl -n %s delete service %s" $type $wantedIP $fullname $liveIP .Release.Namespace $fullname) -}}
     {{- end -}}
+    {{- /* loadBalancerClass is immutable once set as well: adding it, removing
+           it or pointing it at another controller changes who programs the
+           Service, and the API server refuses the update once the type has
+           been a LoadBalancer (`may not change once set`). The rendered value
+           mirrors the template: empty unless the Service is a LoadBalancer
+           with an explicit class. */ -}}
+    {{- $liveLBC := dig "spec" "loadBalancerClass" "" $live | toString -}}
+    {{- $wantedLBC := "" -}}
+    {{- if and (eq $type "LoadBalancer") .Values.service.loadBalancerClass -}}
+      {{- $wantedLBC = .Values.service.loadBalancerClass | toString -}}
+    {{- end -}}
+    {{- $liveType := dig "spec" "type" "" $live | toString -}}
+    {{- if and (or (eq $liveType "LoadBalancer") (eq $type "LoadBalancer")) (ne $liveLBC $wantedLBC) -}}
+      {{- fail (printf "service.type=%q/service.loadBalancerClass=%q cannot replace the live Service %q (loadBalancerClass %q): a LoadBalancer Service's spec.loadBalancerClass is immutable once set, so the Service must be deleted and recreated. Run:\n\n  kubectl -n %s delete service %s" $type $wantedLBC $fullname $liveLBC .Release.Namespace $fullname) -}}
+    {{- end -}}
   {{- end -}}
+{{- end -}}
+
+{{/*
+Normalize one container path before the chart compares it or renders it.
+
+The same directory can be written several ways (`/data/`, `/data/./db`,
+`/data//db`), and a raw string comparison would both miss a collision and let
+the mount path and the path the server writes to disagree. Canonical form:
+trim the surrounding whitespace, refuse an empty or relative path, a doubled
+slash and a `.` or `..` segment (the kubelet cleans those, which would change
+what a prefix test means), then drop one trailing slash. `/` stays `/`. The
+values are never rewritten; the callers render the returned value.
+
+Usage: {{ include "tuwunel.normalizePath" .Values.backup.path }}
+*/}}
+{{- define "tuwunel.normalizePath" -}}
+  {{- $path := trim (toString .) -}}
+  {{- if eq $path "" -}}
+    {{- fail "a container path must not be empty; set an absolute path such as /backups" -}}
+  {{- end -}}
+  {{- if not (hasPrefix "/" $path) -}}
+    {{- fail (printf "path %q must be absolute: it is mounted inside the container" $path) -}}
+  {{- end -}}
+  {{- if contains "//" $path -}}
+    {{- fail (printf "path %q must not contain a doubled slash" $path) -}}
+  {{- end -}}
+  {{- if regexMatch "(^|/)\\.\\.?($|/)" $path -}}
+    {{- fail (printf "path %q must not contain a . or .. segment: the kubelet and the chart's prefix tests would disagree about where it points" $path) -}}
+  {{- end -}}
+  {{- if and (ne $path "/") (hasSuffix "/" $path) -}}
+    {{- $path = trimSuffix "/" $path -}}
+  {{- end -}}
+  {{- $path -}}
 {{- end -}}
 
 {{/*
@@ -465,29 +530,51 @@ Refuse volume mounts that would land on top of a chart-owned mount.
 The tuwunel container already mounts /data, /tmp/config and /tmp; a backup path
 or an extraVolumeMount at one of those paths silently hides the chart's volume
 (the last mount wins), and two mounts on one path are rejected by the API server
-with a message that names neither value. This runs before the mounts render.
+with a message that names neither value. A backup path at or under /data would
+also shadow the database on the data volume, so the backup has to live on a
+directory of its own; a backup path that equals the database path or contains
+it, and an extra mount that overlaps the backup path, would hide what the
+server writes there. Every path is normalized first, so `/data/` and `/data/db`
+are refused like their canonical forms. This runs before the mounts render.
 
-Usage: {{ include "tuwunel.assertMountPaths" (dict "backupPath" .Values.backup.path "extraMounts" .Values.extraVolumeMounts) }}
+Usage: {{ include "tuwunel.assertMountPaths" (dict "backupPath" .Values.backup.path "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
 */}}
 {{- define "tuwunel.assertMountPaths" -}}
-  {{- $backupPath := default "" .backupPath | toString -}}
+  {{- $backupPath := "" -}}
+  {{- if .backupPath -}}
+    {{- $backupPath = include "tuwunel.normalizePath" (toString .backupPath) -}}
+  {{- end -}}
+  {{- $databasePath := "" -}}
+  {{- if .databasePath -}}
+    {{- $databasePath = include "tuwunel.normalizePath" (toString .databasePath) -}}
+  {{- end -}}
   {{- $extraMounts := default (list) .extraMounts -}}
   {{- $owned := list "/data" "/tmp" "/tmp/config" -}}
   {{- if eq $backupPath "/" -}}
     {{- fail (printf "backup.path %q would mount the container root; choose a directory on its own volume" $backupPath) -}}
   {{- else if has $backupPath $owned -}}
     {{- fail (printf "backup.path %q collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config" $backupPath) -}}
+  {{- else if hasPrefix "/data/" $backupPath -}}
+    {{- fail (printf "backup.path %q is inside the chart-owned data mount /data; the backup volume must not shadow the data volume or the database, so choose a directory outside /data" $backupPath) -}}
+  {{- end -}}
+  {{- if and $backupPath $databasePath (eq $backupPath $databasePath) -}}
+    {{- fail (printf "backup.path %q is also config.global.database_path; the backup volume would cover the database, so choose a separate directory" $backupPath) -}}
+  {{- else if and $backupPath $databasePath (hasPrefix (printf "%s/" $backupPath) $databasePath) -}}
+    {{- fail (printf "config.global.database_path %q is inside backup.path %q; the backup volume would cover the database, so choose a separate directory" $databasePath $backupPath) -}}
   {{- end -}}
   {{- $seen := dict -}}
   {{- range $index, $mount := $extraMounts -}}
     {{- $path := "" -}}
     {{- if $mount }}{{ $path = default "" (index $mount "mountPath") | toString }}{{ end -}}
+    {{- if $path }}{{ $path = include "tuwunel.normalizePath" $path }}{{ end -}}
     {{- if has $path $owned -}}
       {{- fail (printf "extraVolumeMounts[%d].mountPath %q collides with the chart-owned mount at that path" $index $path) -}}
     {{- else if and $backupPath (eq $path $backupPath) -}}
       {{- fail (printf "extraVolumeMounts[%d].mountPath %q collides with backup.path %q" $index $path $backupPath) -}}
     {{- else if hasKey $seen $path -}}
       {{- fail (printf "extraVolumeMounts[%d].mountPath %q is also used by extraVolumeMounts[%d]; every mountPath must be unique" $index $path (index $seen $path)) -}}
+    {{- else if and $backupPath $path (or (hasPrefix (printf "%s/" $backupPath) $path) (hasPrefix (printf "%s/" $path) $backupPath)) -}}
+      {{- fail (printf "extraVolumeMounts[%d].mountPath %q overlaps backup.path %q by prefix; the backup volume must not cover another mount" $index $path $backupPath) -}}
     {{- end -}}
     {{- $_ := set $seen $path $index -}}
   {{- end -}}
@@ -504,12 +591,13 @@ next restart loses it. The default `/data/db` stays valid.
 Usage: {{ include "tuwunel.assertDatabasePath" (dict "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
 */}}
 {{- define "tuwunel.assertDatabasePath" -}}
-  {{- $db := default "" .databasePath | toString -}}
+  {{- $db := include "tuwunel.normalizePath" (default "" .databasePath | toString) -}}
   {{- $mounts := list "/data" -}}
   {{- range $mount := (default (list) .extraMounts) -}}
     {{- $path := "" -}}
-    {{- if $mount }}{{ $path = default "" (index $mount "mountPath") | toString | trimSuffix "/" }}{{ end -}}
+    {{- if $mount }}{{ $path = default "" (index $mount "mountPath") | toString }}{{ end -}}
     {{- if $path -}}
+      {{- $path = include "tuwunel.normalizePath" $path -}}
       {{- $mounts = append $mounts $path -}}
     {{- end -}}
   {{- end -}}

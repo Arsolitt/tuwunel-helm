@@ -6,6 +6,14 @@
   "enabledManagers": [
     "custom.regex"
   ],
+  "packageRules": [
+    {
+      "description": "Keep the Helm 3 compatibility pin below 4.0.0",
+      "matchDepNames": ["helm/helm"],
+      "matchCurrentValue": "/^3\\./",
+      "allowedVersions": "<4.0.0"
+    }
+  ],
   "customManagers": [
     {
       "customType": "regex",
@@ -145,8 +153,7 @@
       ],
       "depNameTemplate": "helm/helm",
       "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.*)$",
-      "allowedVersions": "<4.0.0"
+      "extractVersionTemplate": "^v(?<version>.*)$"
     },
     {
       "customType": "regex",
@@ -170,8 +177,7 @@
         "KUBECTL_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
       "depNameTemplate": "kubernetes/kubernetes",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.*)$"
+      "datasourceTemplate": "github-releases"
     },
     {
       "customType": "regex",

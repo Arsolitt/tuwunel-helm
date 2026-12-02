@@ -188,6 +188,15 @@ jobs:
             echo "${want}  $RUNNER_TEMP/gateway-api/${name}_v1.json" | sha256sum -c -
           done
 
+      # The archive is ~288 MB and rarely changes, so it is cached under both
+      # its pinned commit and checksum: a key change invalidates the entry, and
+      # a restore only saves the download - the checksum still runs below.
+      - name: Cache the pinned Kubernetes schema archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/kubernetes-json-schema.tar.gz
+          key: kubernetes-json-schema-${{ env.KUBERNETES_SCHEMA_COMMIT }}-${{ env.KUBERNETES_SCHEMA_SHA256 }}
+
       # The archive holds every Kubernetes version and is large, so only the
       # directories kubeconform resolves are extracted; the checksum covers the
       # whole download.
@@ -195,8 +204,10 @@ jobs:
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/kubernetes-json-schema.tar.gz"
-          curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
-            "https://github.com/yannh/kubernetes-json-schema/archive/${KUBERNETES_SCHEMA_COMMIT}.tar.gz"
+          if [ ! -f "$archive" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+              "https://github.com/yannh/kubernetes-json-schema/archive/${KUBERNETES_SCHEMA_COMMIT}.tar.gz"
+          fi
           echo "${KUBERNETES_SCHEMA_SHA256}  ${archive}" | sha256sum -c -
           dest="$RUNNER_TEMP/kubernetes-json-schema"
           mkdir -p "$dest"
@@ -1112,7 +1123,7 @@ jobs:
           if [ "$CHANNEL" = "rc" ]; then
             args+=(--prerelease --latest=false)
           else
-            args+=(--latest)
+            args+=("$(bash hack/release-latest.sh "$VERSION")")
           fi
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release edit "$TAG" "${args[@]}"

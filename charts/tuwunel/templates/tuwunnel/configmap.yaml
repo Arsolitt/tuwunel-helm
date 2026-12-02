@@ -61,9 +61,13 @@
 {{- if .Values.backup.enabled }}
 {{- if hasKey $global "database_backup_path" }}
 {{- $configured := toString (get $global "database_backup_path") }}
-{{- $expected := toString .Values.backup.path }}
-{{- if ne $configured $expected }}
-{{- fail (printf "config.global.database_backup_path (%s) must equal backup.path (%s): the chart mounts backup.path and the server writes backups there" $configured $expected) }}
+{{- $expected := include "tuwunel.normalizePath" .Values.backup.path }}
+{{- $actual := $configured }}
+{{- if $configured }}
+{{- $actual = include "tuwunel.normalizePath" $configured }}
+{{- end }}
+{{- if ne $actual $expected }}
+{{- fail (printf "config.global.database_backup_path (%s) must equal backup.path (%s): the chart mounts backup.path and the server writes backups there" $configured .Values.backup.path) }}
 {{- end }}
 {{- end }}
 {{- if hasKey $global "database_backups_to_keep" }}
@@ -81,7 +85,7 @@
 {{- end }}
 {{- end }}
 {{- if not (hasKey $global "database_backup_path") }}
-{{- $_ := set $global "database_backup_path" .Values.backup.path }}
+{{- $_ := set $global "database_backup_path" (include "tuwunel.normalizePath" .Values.backup.path) }}
 {{- $injected = true }}
 {{- end }}
 {{- if not (hasKey $global "database_backups_to_keep") }}

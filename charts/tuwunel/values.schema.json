@@ -15,7 +15,11 @@
     "rtc",
     "probes",
     "backup",
-    "gateway"
+    "gateway",
+    "serviceAccount",
+    "podDisruptionBudget",
+    "networkPolicy",
+    "metrics"
   ],
   "definitions": {
     "quantity": {
@@ -101,7 +105,7 @@
         }
       }
     },
-    "imageSpec": {
+    "templatedImageSpec": {
       "type": "object",
       "additionalProperties": false,
       "required": ["repository"],
@@ -123,6 +127,40 @@
           "minLength": 1,
           "pattern": "^(\\{\\{[^}]*\\}\\}|[A-Za-z0-9_][A-Za-z0-9._-]{0,127})$",
           "description": "Rendered verbatim after the ':' separator, so it cannot be empty (an empty tag renders 'name:', which the kubelet refuses as InvalidImageName) and has to be a legal image tag. A templated tag such as '{{ .Chart.AppVersion }}' is accepted for the main image, whose tag goes through tpl()."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Optional image digest, rendered instead of the tag when set. A non-empty digest makes tag optional; it must be a sha256 digest, so an empty or malformed value cannot silently fall back to ':latest'."
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      }
+    },
+    "imageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "anyOf": [
+        {
+          "required": ["tag"]
+        },
+        {
+          "required": ["digest"]
+        }
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": ["string", "number"],
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+          "description": "Rendered verbatim after the ':' separator, so it cannot be empty (an empty tag renders 'name:', which the kubelet refuses as InvalidImageName) and has to be a legal image tag. This image's tag is not passed through tpl(), so a '{{...}}' tag is refused instead of rendered literally."
         },
         "digest": {
           "type": "string",
@@ -475,7 +513,7 @@
     },
     "image": {
       "description": "Main tuwunel image. Its tag is rendered through tpl(), so it may reference other values.",
-      "$ref": "#/definitions/imageSpec"
+      "$ref": "#/definitions/templatedImageSpec"
     },
     "initContainer": {
       "type": "object",
@@ -513,7 +551,7 @@
       }
     },
     "serviceAccount": {
-      "description": "Service account for the chart's pods. With create: false, name has to name an existing ServiceAccount (an empty name then means the release fullname).",
+      "description": "Service account for the chart's pods. With create: true an empty name uses the release fullname; with create: false an empty name means the namespace default account, and a non-empty one has to name an existing ServiceAccount.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -521,7 +559,9 @@
           "type": "boolean"
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
         },
         "automountServiceAccountToken": {
           "description": "Mount an API token into the pods. The chart default is false: the workloads do not call the API server, so a token would only be a credential for an attacker in a pod.",
@@ -573,9 +613,20 @@
               "type": "boolean"
             },
             "log": {
-              "description": "Log level: trace, debug, info, warn, error.",
-              "type": "string",
-              "enum": ["trace", "debug", "info", "warn", "error"]
+              "description": "Log level: trace, debug, info, warn, error, or a tracing-subscriber directive list such as \"info,tuwunel=debug\".",
+              "oneOf": [
+                {
+                  "enum": ["trace", "debug", "info", "warn", "error"]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_:.-]+=(trace|debug|info|warn|error|off)(,[a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)*$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_:.-]+,([a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)(,[a-z0-9_:.-]+(=(trace|debug|info|warn|error|off))?)*$"
+                }
+              ]
             },
             "ip_source": {
               "description": "Where the client IP comes from behind a proxy. A misspelled value makes every request fail with 500 M_UNKNOWN on a header-based source (or silently mis-attribute every IP), so the accepted set is pinned to upstream's.",
@@ -859,12 +910,36 @@
           "type": "boolean"
         },
         "minAvailable": {
-          "description": "Pods that have to stay available (an integer or a percentage string such as \"50%\"). Set it or maxUnavailable, not both.",
-          "type": ["integer", "string"]
+          "description": "Pods that have to stay available: a non-negative integer or a percentage string from 0% to 100% (an empty string means unset). Set it or maxUnavailable, not both.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": ""
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2})%$"
+            }
+          ]
         },
         "maxUnavailable": {
-          "description": "Pods that may be unavailable (an integer or a percentage string such as \"25%\"). Set it or minAvailable, not both.",
-          "type": ["integer", "string"]
+          "description": "Pods that may be unavailable: a non-negative integer or a percentage string from 0% to 100% (an empty string means unset). Set it or minAvailable, not both.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "const": ""
+            },
+            {
+              "type": "string",
+              "pattern": "^(100|[0-9]{1,2})%$"
+            }
+          ]
         }
       }
     },
@@ -902,10 +977,16 @@
         "serviceMonitor": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled"],
+          "required": ["enabled", "port"],
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "port": {
+              "description": "TCP port LiveKit serves Prometheus metrics on; injected as prometheus.port and exposed as the metrics Service port when serviceMonitor.enabled is true.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
             },
             "interval": {
               "description": "Scrape interval, a Prometheus duration (for example 30s or 1m).",
@@ -927,7 +1008,7 @@
     "rtc": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled"],
+      "required": ["enabled", "native", "livekit"],
       "if": {
         "properties": {
           "enabled": {

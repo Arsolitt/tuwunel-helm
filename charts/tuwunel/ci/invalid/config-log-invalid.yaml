@@ -1,6 +1,7 @@
-# MUST be rejected: tuwunel only understands trace, debug, info, warn and error.
-# The schema enum is what makes a typo a render failure instead of a server that
-# exits at startup.
+# MUST be rejected: tuwunel only understands trace, debug, info, warn and error,
+# plus tracing-subscriber directives (`target=level` or a comma list). A bare
+# non-level word like `verbose` is a typo or an unsupported directive, and the
+# schema refuses it instead of the server exiting at startup.
 server_name: matrix.ci.example
 
 config:
