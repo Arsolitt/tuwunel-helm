@@ -37,15 +37,41 @@ spec:
 
 | Value | Default | Notes |
 | --- | --- | --- |
-| `service.port` | `8080` | The chart's single port knob: the Service port, the Ingress backend, the container port and `TUWUNEL_PORT` all come from it |
+| `service.port` | `8080` | The chart's single port knob: the Service port, the Ingress backend, the container port and `TUWUNEL_PORT` all come from it. Must be 1024–65535; a Service on 80 is not supported |
 | `service.type` | `ClusterIP` | Rendered verbatim; `NodePort`/`LoadBalancer` install as configured (no `clusterIP` unless you set one). `ExternalName` is not offered — the chart has no `externalName` value and the schema refuses it |
 | `service.clusterIP` | `None` | `None` keeps the Service headless, which is what the StatefulSet needs and what only a `ClusterIP` Service may carry. On a `ClusterIP` Service an address — or `""`, letting the cluster allocate — pins a VIP; on `NodePort`/`LoadBalancer`, `None`/`""` omit the field |
 | `service.annotations` | `{}` | Rendered only when non-empty |
 | `service.externalIPs` | `[]` | Rendered only when non-empty, on any type |
-| `service.loadBalancerIP` | `""` | `LoadBalancer` only, rendered when set |
-| `service.loadBalancerSourceRanges` | `[]` | `LoadBalancer` only, rendered when non-empty |
+| `service.loadBalancerIP` | `""` | `LoadBalancer` only, rendered when set. Deprecated upstream: a cloud controller ignores it on a Service whose `loadBalancerClass` is not the cluster default; prefer `loadBalancerClass` on new installs |
+| `service.loadBalancerSourceRanges` | `[]` | `LoadBalancer` only, rendered when non-empty; each entry must be an IPv4 or IPv6 CIDR block |
+| `service.loadBalancerClass` | `""` | `LoadBalancer` only, rendered when non-empty. Names the load balancer implementation (Kubernetes 1.24+); empty uses the cluster default provider |
 
 The Service exposes one port named `http` and points at the named container port `http`. The full reference is in the [chart README § Service Configuration](../charts/tuwunel/README.md#service-configuration).
+
+### Changing type, or losing headless DNS
+
+`spec.clusterIP` is immutable, so a type change the API server would refuse is caught before
+anything is applied (the guard uses `lookup`, so it is silent under `helm template`/`lint`):
+
+```text
+Error: execution error at (tuwunel/templates/tuwunnel/service.yaml): service.type="LoadBalancer"/service.clusterIP="None" cannot replace the live headless Service "ingress-demo-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:
+
+  kubectl -n default delete service ingress-demo-tuwunel
+```
+
+The same refusal covers the reverse direction (a live VIP Service being replaced by a headless one).
+Moving off `clusterIP: None` is not just an object change: the StatefulSet keeps the Service as its
+governing Service, but per-pod DNS (`<pod>.<service>.<namespace>.svc`) is a property of a headless
+Service. Once the Service is no longer headless that name stops resolving; the Service DNS name
+(`<fullname>.<namespace>.svc`) and the in-cluster address `helm test` uses keep working. A
+`NodePort`/`LoadBalancer` is therefore the supported way to publish the same one port directly, at
+the cost of the per-pod name — the pod is still a single replica, so nothing in the chart relied on
+per-pod addressing.
+
+`service.port` is also the *only* port the chart has: it is the Service port, the Ingress backend,
+the container port and `TUWUNEL_PORT`. The schema bounds it to 1024–65535 because a privileged port
+would need capabilities the chart does not grant, and a Service on 80 cannot be configured — publish
+HTTPS through the Ingress or Gateway, where the front-end owns the privileged port.
 
 ### `config.global.port` must equal `service.port`
 
@@ -58,7 +84,7 @@ Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:24:4): co
 So don't set `config.global.port` at all, or set it to the same number as `service.port`. `config.global.server_name` has the same rule against the top-level `server_name` (the chart sets `TUWUNEL_SERVER_NAME`), which is also why `server_name` is the host a federation peer resolves:
 
 ```text
-Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:28:4): config.global.server_name (other.example) must equal server_name (yourdomain.com): the chart sets TUWUNEL_SERVER_NAME from server_name
+Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:28:4): config.global.server_name (other.example) must equal server_name (matrix.ci.example): the chart sets TUWUNEL_SERVER_NAME from server_name
 ```
 
 ### There is no `externalTrafficPolicy` on this Service
@@ -125,14 +151,14 @@ The object is a `networking.k8s.io/v1` Ingress named after the release (`<fullna
 Without a delegated domain there is exactly **one** rule — a single prefix that already covers `/.well-known/matrix`, `/_matrix` and `/_tuwunel`:
 
 ```console
-$ helm template ci charts/tuwunel --set ingress.enabled=true --set ingress.class=nginx
+$ helm template ci charts/tuwunel --set server_name=matrix.ci.example --set ingress.enabled=true --set ingress.class=nginx
 ```
 
 ```yaml
 spec:
   ingressClassName: "nginx"
   rules:
-    - host: yourdomain.com
+    - host: matrix.ci.example
       http:
         paths:
           - path: /
@@ -168,6 +194,27 @@ A scheme cannot be normalised that way, so it is refused instead: there is nothi
 Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): server_name must be a bare hostname, not a URL: "https://matrix.ci.example"
 ```
 
+The helper does more than strip a port: it lowercases the name, then validates it and refuses what
+the API server would reject. A value must be an RFC 1123 DNS name — no IP literal, no trailing dot,
+labels of at most 63 characters and a whole name of at most 253 — and the rendered host is
+**quoted** in the manifest, so a name YAML would otherwise reinterpret stays a string. The failures
+name the value and the label it came from:
+
+```text
+Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): server_name must be a DNS hostname, not an IP address: "203.0.113.10"
+Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): server_name must be a DNS hostname (lowercase RFC 1123 labels, no IP literal and no trailing dot): "matrix.ci.example."
+```
+
+So the chart *does* validate hosts, and the schema does not: `server_name`, the delegated domain and
+`ingress.extraHosts` are free strings until an Ingress, Gateway route or the NOTES block renders them.
+`ingress.extraHosts` is the only place a wildcard is meaningful — those entries are aliases the
+operator points at this Ingress, so `*.example.com` is accepted there and rendered quoted as-is. A
+wildcard in `server_name` or in `config.global.well_known.server` fails the same way:
+
+```text
+Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): server_name must not be a wildcard hostname: "*.matrix.ci.example"
+```
+
 > **Note:** With an empty `ingress.annotations` the template still emits an `annotations:` key with nothing under it, so the rendered manifest carries `metadata.annotations: null`. It is cosmetic, but it shows up in diffs.
 
 ## TLS
@@ -178,7 +225,7 @@ Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): serve
 2. the delegated domain derived from `config.global.well_known.server` — only when that block sets one,
 3. every `ingress.extraHosts` entry.
 
-All three are the normalised hosts from [What the chart renders](#what-the-chart-renders): a trailing `:port` is stripped from each of them, so no port reaches a host — or the certificate's SNI name — and a scheme fails the render. The list is **not** deduplicated, so delegating to your own `server_name` renders that host twice. The secret name is `ingress.tlsSecretName`, or `<fullname>-tls` when the value is empty.
+All three are the normalised hosts from [What the chart renders](#what-the-chart-renders): a trailing `:port` is stripped from each of them, so no port reaches a host — or the certificate's SNI name — and a scheme fails the render. The list is **deduplicated**, so delegating to your own `server_name` renders that host once, and an `ingress.extraHosts` entry that repeats `server_name` adds no second copy. The secret name is `ingress.tlsSecretName`, or `<fullname>-tls` when the value is empty.
 
 `serverNameWellKnownOnly` does not touch this list: the apex still resolves to this Ingress, which is why the chart serves it at all, so it keeps its place in `spec.tls.hosts` and the certificate has to cover it. The value only shrinks the paths its rule carries (see [Serving the Matrix hostnames](#serving-the-matrix-hostnames)).
 
@@ -374,7 +421,16 @@ What the value gives up is the `/_matrix` and `/_tuwunel` prefixes on the apex: 
 
 > **Note:** the path is `/.well-known/matrix` without a trailing slash, deliberately. `pathType: Prefix` matches on path element boundaries, so `/.well-known/matrix/` would stop matching the bare `/.well-known/matrix` path that probes and clients request before they append `/client` or `/server`.
 
-A delegated domain equal to `server_name` is not special-cased. The two rules then land on the same host: the apex rule carries `/.well-known/matrix`, `/_matrix` and `/_tuwunel` and the delegated catch-all keeps serving everything else, so the effective result is the same as with the value off.
+A delegated domain equal to `server_name` is a self-delegation, and the chart collapses it: the
+narrowed apex rule is not rendered, the one host is served by the delegated catch-all with
+`ingress.path`, and the host appears once in `spec.tls.hosts` (the TLS list is deduplicated). The
+effective result is the same as with `well_known.server` unset, without a second rule or a duplicate
+certificate name. `serverNameWellKnownOnly: true` is refused in that case, because narrowing the only
+host to `/.well-known/matrix` would leave every other path unroutable:
+
+```text
+Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml): serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (example.com), so that host carries both the discovery documents and the client API; drop the value to keep the catch-all rule, or delegate to a different host
+```
 
 > **Warning:** Enabling delegation is not additive. Any path on the `server_name` host outside `/.well-known/matrix*`, `/_matrix*` and `/_tuwunel*` matches no rule of this Ingress — including the RTC endpoints and admin paths. Those belong on the delegated host, or on a host you add through `ingress.extraHosts`. Setting `serverNameWellKnownOnly: true` takes the `/_matrix` and `/_tuwunel` prefixes off that host as well, so the apex routes the documents alone. If RTC is involved, add its own routing ([Matrix RTC with LiveKit](./rtc.md)).
 

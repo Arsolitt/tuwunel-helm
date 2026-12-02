@@ -21,8 +21,8 @@
 | You need | Details |
 |---|---|
 | Kubernetes | The chart declares `kubeVersion: '>=1.31.0-0'` in `Chart.yaml`; Helm refuses anything older. Rendered manifests are CI-checked against Kubernetes 1.31.0 and 1.37.0. |
-| Helm | The repository documents no minimum Helm version — its CI pins Helm 4.3.0. The chart needs plain `helm install`/`test`/`uninstall` and no plugins or post-renderers. |
-| A `server_name` | The Matrix domain clients and user IDs use. It is a required value: the schema requires the key and a non-empty string, and the StatefulSet template carries a second `required()` guard. |
+| Helm | Helm 3.22.1 or newer on the 3.x line, or Helm 4.3.0. CI pins `4.3.0`. The chart needs plain `helm install`/`test`/`uninstall` and no plugins or post-renderers. |
+| A `server_name` | The Matrix domain clients and user IDs use. It is a required value: there is no default, the schema requires the key and a non-empty string, and the StatefulSet template carries a second `required()` guard. |
 | A PersistentVolume provisioner | The default install creates a 4Gi `ReadWriteOnce` claim for `/data`. A cluster with a default StorageClass needs nothing; otherwise set `persistence.data.storageClass` yourself, or pre-create a PV and use the `"-"` sentinel. |
 | tuwunel v1.9.0 or newer | The chart configures the server through the `TUWUNEL_*` environment contract and probes it with `tuwunel --health-check`, both introduced in v1.9.0. The chart pins `ghcr.io/matrix-construct/tuwunel:v2.1.0`. |
 | An exposure layer (optional) | Nothing is reachable outside the cluster after a bare install. If you want clients to connect, you also need an ingress controller or a Gateway you run — the chart never creates TLS material, an IngressClass, a Gateway or a GatewayClass. |
@@ -33,7 +33,9 @@ Below the version floor Helm fails before rendering anything:
 Error: chart requires kubeVersion: >=1.31.0-0 which is incompatible with Kubernetes v1.30.0
 ```
 
-Failing to set a usable `server_name` is refused just as early. Setting it to an empty string, or dropping the key through a values file:
+Failing to set a usable `server_name` is refused just as early. A values file that omits the key
+merges with the chart's `server_name: ""` and fails the same way as setting it to an empty string;
+setting it to `null` removes the key entirely:
 
 ```text
 Error: values don't meet the specifications of the schema(s) in the following chart(s):
@@ -47,11 +49,11 @@ tuwunel:
 - at '': missing property 'server_name'
 ```
 
-> **Warning:** The default `server_name` is the placeholder `yourdomain.com` (`charts/tuwunel/values.yaml`). An install that keeps it renders, starts and serves — under the wrong homeserver identity. The value is recorded in the database behind every user ID, so changing it later is a migration, not a config edit; delegation can move the DNS name but not the identity. See [Federation and delegation](./federation.md).
+> **Warning:** `server_name` has no usable default: `charts/tuwunel/values.yaml` ships `server_name: ""`, and the schema refuses it. A bare `helm install my-release tuwunel/tuwunel` therefore fails with `- at '/server_name': minLength: got 0, want 1` instead of rendering a deployment under the wrong home. Once set, the value is recorded in the database behind every user ID, so changing it later is a migration, not a config edit; delegation can move the DNS name but not the identity. See [Federation and delegation](./federation.md).
 
 > **Warning:** On an arm64 cluster the home server pod never starts: the init container image `dibi/envsubst:1` is published for `linux/amd64` only, even though the tuwunel image is multi-arch. Point `initContainer.image` at a multi-arch or mirrored equivalent, or pin the pod with `nodeSelector`. The busybox image the chart uses for the test pod and the backup sidecar is multi-arch and is not affected.
 
-> **Note:** `imagePullSecrets` is applied to the tuwunel StatefulSet only — not to the test pod or the optional RTC pods, despite the values comment saying otherwise. A private registry mirror needs those pods handled separately, or the registry left reachable for them.
+> **Note:** `imagePullSecrets` is applied to every pod the chart creates: the tuwunel StatefulSet, the `helm test` pod, and the optional JWT and LiveKit Deployments. A private registry mirror only has to be reachable through that credential.
 
 The complete value reference lives in the chart README: [chart README § Core Configuration](../charts/tuwunel/README.md#core-configuration).
 
@@ -78,18 +80,19 @@ The chart is also published to GHCR as an OCI artifact — no `helm repo add` an
 `helm repo update`; pin the version explicitly:
 
 ```console
-$ helm install my-release oci://ghcr.io/arsolitt/charts/tuwunel --version 2.2.2 -f values.yaml
+$ helm install my-release -f values.yaml oci://ghcr.io/arsolitt/charts/tuwunel --version 2.2.4
 ```
 
 ## What the chart creates
 
-A default install of release `my-release` in namespace `default` renders exactly these objects (verified with `helm template my-release charts/tuwunel`):
+A default install of release `my-release` in namespace `default` renders exactly these objects (verified with `helm template my-release charts/tuwunel --set server_name=matrix.example.org`; the value is required):
 
 | Kind | Name | Present when |
 |---|---|---|
 | ConfigMap | `my-release-tuwunel-configmap` | always — holds the `config.toml` template |
 | PersistentVolumeClaim | `my-release-tuwunel-data` | `persistence.data.enabled: true` and `persistence.data.existingClaim` unset |
 | Service (ClusterIP, `clusterIP: None` — headless) | `my-release-tuwunel` | always |
+| ServiceAccount | `my-release-tuwunel` | `serviceAccount.create: true` (the default) |
 | StatefulSet | `my-release-tuwunel` | always |
 | Pod (hook) | `my-release-tuwunel-test-connection` | always rendered, but only created when you run `helm test` |
 
@@ -106,10 +109,13 @@ Objects that only appear when the matching block is enabled:
 | HTTPRoute | `<fullname>-rtc` | `rtc.enabled` and `rtc.gateway.enabled` |
 | Ingress | `<fullname>-rtc` | `rtc.enabled` and `rtc.ingress.enabled` |
 | UDPRoute / TCPRoute | `<fullname>-livekit-udp` / `<fullname>-livekit-tcp` | `rtc.livekit.networkMode: pod` with `rtc.livekit.gateway.udpRoute` / `rtc.livekit.gateway.tcpRoute` |
+| PodDisruptionBudget | `<fullname>` | `podDisruptionBudget.enabled: true` with exactly one of `minAvailable`/`maxUnavailable` |
+| NetworkPolicy | `<fullname>` | `networkPolicy.enabled: true` (refused with `rtc.livekit.networkMode: hostNetwork`) |
+| ServiceMonitor | `<fullname>-livekit` | `metrics.serviceMonitor.enabled: true` and `rtc.enabled: true` |
 
 There is deliberately no other controller surface: no CronJob (scheduled backups are a sidecar container in the same pod driven by the crontab ConfigMap), no operator, no CRDs, and no Gateway/GatewayClass. The StatefulSet always runs exactly one replica — `spec.replicas: 1` is hardcoded and there is no `replicaCount` value.
 
-`<fullname>` is `<release>-tuwunel` unless the release name already contains `tuwunel` or you set `nameOverride`/`fullnameOverride`. Almost every object carries `app.kubernetes.io/name=tuwunel`, `app.kubernetes.io/instance=<release>`, `app.kubernetes.io/managed-by=Helm` and `helm.sh/chart=tuwunel-2.0.2`, plus an `app.kubernetes.io/component`: `tuwunel` on the StatefulSet and the pod template, `tuwunel-backup` on the backup claim and the crontab ConfigMap, `tuwunel-test` on the hook pod. The `<fullname>-configmap` ConfigMap is the exception — it carries no labels at all — and `extraLabels` adds your own wherever the chart's label helper is used.
+`<fullname>` is `<release>-tuwunel` unless the release name already contains `tuwunel` or you set `nameOverride`/`fullnameOverride`. Almost every object carries `app.kubernetes.io/name=tuwunel`, `app.kubernetes.io/instance=<release>`, `app.kubernetes.io/managed-by=Helm` and `helm.sh/chart=tuwunel-2.2.4`, plus an `app.kubernetes.io/component`: `tuwunel` on the StatefulSet and the pod template, `tuwunel-backup` on the backup claim and the crontab ConfigMap, `tuwunel-test` on the hook pod. The `<fullname>-configmap` ConfigMap is the exception — it carries no labels at all — and `extraLabels` adds your own wherever the chart's label helper is used.
 
 **Selectors are a subset of those labels**: `spec.selector.matchLabels` on the StatefulSet and on the two RTC Deployments, and the `selector` of every Service, carry `app.kubernetes.io/name`, `app.kubernetes.io/instance` and the component only. Nothing that moves with the chart version belongs there — a workload's selector is immutable, so `helm.sh/chart` in it makes the next chart release unapplyable (chart 2.0.1 and older did exactly that, see [Upgrading from 2.0.1 or older](./upgrade.md#upgrading-from-201-or-older)), and `extraLabels` is deliberately excluded as well, because changing it would move a selector the same way.
 
@@ -157,11 +163,11 @@ Values that matter for a first install, with their defaults:
 
 | Value | Default | What it changes |
 |---|---|---|
-| `server_name` | `yourdomain.com` (placeholder) | Matrix domain; rendered into `TUWUNEL_SERVER_NAME`; must not stay at the placeholder |
+| `server_name` | `""` (required, no usable default) | Matrix domain; rendered into `TUWUNEL_SERVER_NAME`; the schema refuses an empty value |
 | `persistence.data.size` | `4Gi` | Size of the `<fullname>-data` claim |
 | `persistence.data.accessMode` | `ReadWriteOnce` | Access mode of that claim |
 | `persistence.data.storageClass` | `""` | `""`/unset → no `storageClassName` (cluster default); `"-"` → `storageClassName: ""` to bind a pre-created PV by hand; anything else → that class. `"-"` is a sentinel, not a class name — mistyping a class leaves the claim unbound. |
-| `service.port` | `8080` | The chart's single port knob: Service port, container port and `TUWUNEL_PORT` |
+| `service.port` | `8080` | The chart's single port knob: Service port, container port and `TUWUNEL_PORT`. Must be 1024–65535 — a Service on 80 is not supported |
 | `image.tag` | `v2.1.0` | Server image tag; must be v1.9.0 or newer |
 | `config.global.address` | `"::"` | Address the server binds; use `0.0.0.0` only in a pod network without a usable IPv6 stack |
 | `config.global.allow_registration` | `false` | Registration stays closed until you turn it on (see [Creating the first account](#creating-the-first-account)) |
@@ -245,12 +251,27 @@ The test is a busybox pod that runs `wget -q --spider http://<fullname>.<namespa
 After a successful install Helm prints the chart's `NOTES.txt` verbatim:
 
 ```text
-Tuwunel helm chart has been installed. You can access the server from within the k8s cluster using:
+Tuwunel helm chart has been installed.
 
-  my-release-tuwunel.default.svc.cluster.local:8080
+In-cluster address (append the cluster's DNS search domain, or use the short
+name):
+
+  my-release-tuwunel.default.svc:8080
+
+Exposure: ClusterIP only. Enable ingress or gateway, switch service.type, or
+port-forward: kubectl -n default port-forward svc/my-release-tuwunel 8080
 
 WARNING:  Scaling the StatefulSet will probably cause failures and quiet data corruption.
+
+Run `helm test my-release -n default` to verify the release.
 ```
+
+The notes are generated from the rendered release, so the address and the exposure summary change
+with `service.port`, the namespace and the exposure values. The `Exposure:` block has one form per
+exposure: `ingress.enabled` lists the hosts the Ingress serves, `gateway.enabled` names the number of
+parent Gateways the HTTPRoutes attach to, a `LoadBalancer`/`NodePort` Service names its type and port,
+and the ClusterIP default prints the port-forward hint above. An RTC-enabled release adds the LiveKit
+host clients use.
 
 The warning is not decorative: tuwunel stores its database in RocksDB, a single-writer store, so a second replica would mean two writers on one `ReadWriteOnce` volume. Scaling is also not a durable control surface — `kubectl scale` is reverted by the next `helm upgrade`.
 
@@ -289,9 +310,17 @@ The client flow is the standard Matrix UIAA one: `POST /_matrix/client/v3/regist
 $ helm uninstall my-release
 ```
 
-The command removes every Kubernetes component the chart created and deletes the release — including the `my-release-tuwunel-data` PersistentVolumeClaim, because the chart sets no `helm.sh/resource-policy: keep` anywhere.
+The command removes every Kubernetes component the chart created and deletes the release. The two
+PersistentVolumeClaims are the exception by default: `persistence.data.retain` and `backup.retain`
+default to `true`, so the data claim and the backup claim render `helm.sh/resource-policy: keep` and
+Helm leaves them in the cluster with the release gone. Setting either to `false` makes Helm delete
+that claim with the release.
 
-> **Danger:** `helm uninstall` destroys the homeserver database. Whether the underlying PersistentVolume outlives its claim depends on the volume's reclaim policy, not on the chart — on a `Delete`-policy storage class the data is gone with it. Take a backup first (see [Backups and restore](./backups.md)).
+> **Danger:** Retained by default does not mean safe. `helm uninstall` leaves the claims behind, but
+> the release no longer mounts them, and an install under the same name meets an existing claim it
+> may not adopt. Whether the underlying PersistentVolume outlives its claim depends on the volume's
+> reclaim policy, and with `retain: false` the claim is deleted with the release — on a `Delete`-policy
+> storage class the data goes with it. Take a backup first (see [Backups and restore](./backups.md)).
 
 Because all resource names derive from the release name, re-installing under a different name creates a second, separate deployment rather than renaming the first: the new StatefulSet starts from a fresh PVC while the old volumes linger.
 

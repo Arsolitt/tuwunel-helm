@@ -120,6 +120,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A Kubernetes Secret is valid YAML, so every manifest gate would render
+      # and validate it while its `stringData` sits in clear text in the
+      # repository. The scan covers tracked files only; an ignored file such as
+      # `.tmp/*.sops.yaml` needs the user's encryption action, not this gate.
+      - name: Reject plaintext Secrets
+        run: python3 hack/check-secrets.py
+
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
