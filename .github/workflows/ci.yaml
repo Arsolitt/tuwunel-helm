@@ -32,10 +32,14 @@
 #                tag version's `## [<version>]` CHANGELOG.md section (a
 #                candidate uses the section of the version it is a candidate of
 #                and is flagged pre-release), and main then records the version
-#                in Chart.yaml. The packaged chart is also pushed to GHCR as an
-#                OCI artifact (`packages: write`, `oci://ghcr.io/<owner>/charts`).
+#                in Chart.yaml. The package is signed keylessly (Sigstore, via
+#                the workflow's OIDC identity) and its build provenance is
+#                attested; the signature bundle is uploaded next to the `.tgz`
+#                as a release asset, and the digest-pinned OCI artifact in GHCR
+#                is signed too (`packages: write`, `oci://ghcr.io/<owner>/charts`).
 #
-# Tool pins live in `env:` below; Dependabot keeps the actions themselves fresh.
+# Tool pins live in `env:` below; Dependabot keeps the action SHAs fresh, while
+# Renovate (.github/renovate.json) watches the image tags and tool versions.
 name: CI
 
 on:
@@ -66,8 +70,14 @@ env:
   UDPROUTE_SCHEMA_SHA256: d624dc44db2eb4dfedcd02a137b7dd1ceabd11d9670335a90727b340b667e5d9
   TCPROUTE_SCHEMA_SHA256: 91b0188d2b7b0552c462e1fc7dd531b735013e8762d725fdc1e42e49e4bf4418
   CHART_RELEASER_VERSION: v1.8.1
+  # Kubernetes JSON schemas are pinned by commit and checksum: kubeconform's
+  # `default` schema location follows that repository's mutable master branch,
+  # so the gate would silently move under us. The archive is checksum-verified
+  # before use; only the two pinned versions' directories are extracted.
+  KUBERNETES_SCHEMA_COMMIT: e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
+  KUBERNETES_SCHEMA_SHA256: 37999226422dc35c96c862ebdd2690bb66eb998eb0a6be4a586dc019574eca0b
   # Oldest and newest Kubernetes releases the rendered manifests are checked
-  # against. kubeconform fetches these schemas from yannh/kubernetes-json-schema.
+  # against; both versions have to exist in the pinned schema commit.
   KUBERNETES_VERSIONS: 1.31.0 1.37.0
   CHART_DIR: charts/tuwunel
 
@@ -77,10 +87,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -110,6 +120,31 @@ jobs:
             curl -fsSLo "$RUNNER_TEMP/gateway-api/${name}_v1.json" \
               "https://raw.githubusercontent.com/datreeio/CRDs-catalog/${CRDS_CATALOG_SHA}/gateway.networking.k8s.io/${name}_v1.json"
             echo "${want}  $RUNNER_TEMP/gateway-api/${name}_v1.json" | sha256sum -c -
+          done
+
+      # The archive holds every Kubernetes version and is large, so only the
+      # directories kubeconform resolves are extracted; the checksum covers the
+      # whole download.
+      - name: Fetch pinned Kubernetes schemas
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/kubernetes-json-schema.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$archive" \
+            "https://github.com/yannh/kubernetes-json-schema/archive/${KUBERNETES_SCHEMA_COMMIT}.tar.gz"
+          echo "${KUBERNETES_SCHEMA_SHA256}  ${archive}" | sha256sum -c -
+          dest="$RUNNER_TEMP/kubernetes-json-schema"
+          mkdir -p "$dest"
+          members=()
+          for k8s in $KUBERNETES_VERSIONS; do
+            members+=("*/v${k8s}-standalone-strict/*")
+          done
+          tar -xzf "$archive" -C "$dest" --wildcards "${members[@]}"
+          for k8s in $KUBERNETES_VERSIONS; do
+            dir="$dest/kubernetes-json-schema-${KUBERNETES_SCHEMA_COMMIT}/v${k8s}-standalone-strict"
+            if [ ! -d "$dir" ]; then
+              echo "::error::the pinned schema archive has no v${k8s}-standalone-strict directory"
+              exit 1
+            fi
           done
 
       # values.schema.json is applied by every helm command, so lint failures
@@ -145,7 +180,7 @@ jobs:
                 exit 1
               fi
               summary=$(kubeconform -strict -summary -kubernetes-version "$k8s" \
-                -schema-location default \
+                -schema-location "$RUNNER_TEMP/kubernetes-json-schema/kubernetes-json-schema-${KUBERNETES_SCHEMA_COMMIT}/{{.NormalizedKubernetesVersion}}-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json" \
                 -schema-location "$RUNNER_TEMP/gateway-api/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
                 "$manifest")
               echo "$summary"
@@ -530,10 +565,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -634,10 +669,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -661,7 +696,7 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -690,20 +725,33 @@ jobs:
     permissions:
       contents: write
       packages: write
+      # Keyless Sigstore: `id-token: write` lets cosign mint a Fulcio
+      # certificate from the workflow identity, and `attestations: write` lets
+      # actions/attest-build-provenance record the build provenance. Neither
+      # permission is granted outside this job.
+      id-token: write
+      attestations: write
     # One release at a time: two tags pushed close together would otherwise race
     # on the same branch, and the loser fails on a non-fast-forward push after
     # its release already exists.
     concurrency: chart-release
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+
+      # cosign signs both the packaged chart and the OCI artifact keylessly, so
+      # there is no signing key to distribute or rotate.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
 
       - name: Configure Git
         run: |
@@ -735,6 +783,28 @@ jobs:
           fi
           echo "::notice::packaged $(basename "$package") from the tag"
 
+      # The package is signed with the workflow's OIDC identity: cosign gets a
+      # short-lived Fulcio certificate and writes a Sigstore bundle next to the
+      # package, which is uploaded as a release asset. Nothing is committed and
+      # no long-lived key exists.
+      - name: Sign the chart package (keyless)
+        env:
+          VERSION: ${{ needs.release-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          chart_name=$(awk '/^name:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          package=".cr-release-packages/${chart_name}-${VERSION}.tgz"
+          cosign sign-blob --yes --bundle "${package}.sigstore.json" "$package"
+          test -s "${package}.sigstore.json"
+          echo "::notice::signed $(basename "$package") with a keyless Sigstore bundle"
+
+      # Build provenance for the same package: the attestation is stored by
+      # GitHub and can be verified with `gh attestation verify`.
+      - name: Attest the chart package provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: .cr-release-packages/*.tgz
+
       # The action installs the pinned `cr` binary only: its own release path
       # cannot be used here. It packages "charts changed since the previous
       # tag", which is not the contract, and with packaging skipped its script
@@ -743,7 +813,7 @@ jobs:
       # upload has already succeeded - fixed on the action's `main`, unreleased
       # as of v1.7.0. `cr index` is what is needed from the binary.
       - name: Install chart-releaser
-        uses: helm/chart-releaser-action@v1.9.0
+        uses: helm/chart-releaser-action@92c6b97fa9f664492a2592e0d1d80bc6bf378957 # v1.9.0
         with:
           version: ${{ env.CHART_RELEASER_VERSION }}
           install_only: true
@@ -780,8 +850,13 @@ jobs:
           else
             gh release create "$TAG" --verify-tag "${args[@]}"
           fi
-          gh release upload "$TAG" "$package" --clobber
-          echo "::notice::$TAG published from the ${CHANNEL} track with the CHANGELOG.md body"
+          bundle="${package}.sigstore.json"
+          if [ ! -s "$bundle" ]; then
+            echo "::error::the Sigstore bundle ${bundle} is missing"
+            exit 1
+          fi
+          gh release upload "$TAG" "$package" "$bundle" --clobber
+          echo "::notice::$TAG published from the ${CHANNEL} track with the CHANGELOG.md body and its Sigstore bundle"
 
       # `cr index` reads the release and its asset back out of GitHub and
       # rewrites `index.yaml` on gh-pages; the package it indexes is the one
@@ -827,9 +902,22 @@ jobs:
           oci_prefix="${registry}/${GITHUB_REPOSITORY_OWNER,,}/charts"
           echo "${GH_TOKEN}" | helm registry login "$registry" \
             --username "$GITHUB_ACTOR" --password-stdin
-          helm push "$package" "oci://${oci_prefix}"
+          # cosign reads the Docker credential store, not Helm's, so the same
+          # token is logged in there for the signature push below.
+          echo "${GH_TOKEN}" | docker login "$registry" \
+            --username "$GITHUB_ACTOR" --password-stdin
+          push_output=$(helm push "$package" "oci://${oci_prefix}")
+          echo "$push_output"
+          digest=$(grep -oE 'sha256:[0-9a-f]{64}' <<<"$push_output" | head -n1)
+          if [ -z "$digest" ]; then
+            echo "::error::helm push printed no manifest digest, so the OCI artifact cannot be signed"
+            exit 1
+          fi
+          # The digest is immutable; the tag is not, so that is what is signed.
+          cosign sign --yes "${oci_prefix}/${chart_name}@${digest}"
+          docker logout "$registry"
           helm registry logout "$registry"
-          echo "::notice::published ${oci_prefix}/${chart_name}:${VERSION}"
+          echo "::notice::published and signed ${oci_prefix}/${chart_name}@${digest}"
 
       # The tag is the source of truth, so the branch records the release after
       # the fact: a commit whose only change is the version line. A push made

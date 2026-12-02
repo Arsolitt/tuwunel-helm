@@ -1,0 +1,10 @@
+# MUST fail the render (not the schema): checksum/config is the chart's rollout
+# trigger, computed from the rendered configuration. A user-supplied duplicate
+# either freezes the pod on an old configuration or forces a restart on every
+# render. The template refuses the reserved key instead.
+#
+# expect-error: checksum/config
+server_name: matrix.ci.example
+
+podAnnotations:
+  checksum/config: forced

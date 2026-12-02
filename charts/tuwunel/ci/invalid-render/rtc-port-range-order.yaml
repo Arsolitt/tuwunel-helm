@@ -1,0 +1,18 @@
+# MUST fail the render (not the schema): both halves of the UDP media range are
+# valid ports on their own, but the range they form is reversed, so LiveKit
+# would bind no media ports at all. The schema cannot compare two fields; the
+# Service template refuses the pair and names port_range_start/end.
+#
+# expect-error: port_range
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  livekit:
+    networkMode: hostNetwork
+    config:
+      rtc:
+        port_range_start: 50200
+        port_range_end: 50100

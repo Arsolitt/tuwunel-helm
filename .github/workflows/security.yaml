@@ -1,0 +1,59 @@
+# Scheduled supply-chain signal for the images the chart pins.
+#
+# The chart deploys third-party images whose tags are fixed in values.yaml, so a
+# CVE published after the last chart release is invisible to CI: nothing in the
+# tree changes. This workflow scans those exact references weekly and fails on
+# any CRITICAL or HIGH vulnerability that has a fix, which turns the finding
+# into a red run instead of a silent drift. It is read-only on purpose - there
+# is no SARIF upload and therefore no `security-events: write`.
+#
+# Renovate (.github/renovate.json) is what proposes the tag bumps; this workflow
+# only reports the exposure.
+name: Security
+
+on:
+  schedule:
+    # Weekly, Monday 06:17 UTC (offset from the hour to avoid the busy slot).
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image-scan:
+    name: Scan ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same references charts/tuwunel/values.yaml pins; this loop cannot
+        # parse the values file without another unpinned action.
+        image:
+          - ghcr.io/matrix-construct/tuwunel:v2.1.0
+          - dibi/envsubst:1
+          - busybox:1.37
+          - ghcr.io/element-hq/lk-jwt-service:0.10.0
+          - livekit/livekit-server:v1.13.7
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `ignore-unfixed` is what makes the scan actionable: a CRITICAL finding
+      # with no published fix is a tag bump nobody can make yet, so it does not
+      # fail the run. The matrix is the unit of failure.
+      - name: Scan for fixable CRITICAL/HIGH vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          version: v0.77.0
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+          exit-code: '1'

@@ -1,0 +1,45 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if and .Values.rtc.enabled (eq .Values.rtc.livekit.networkMode "hostNetwork") }}
+{{- fail "networkPolicy.enabled cannot govern rtc.livekit.networkMode=hostNetwork: a CNI NetworkPolicy does not apply to hostNetwork pods, so the policy would look effective while all host traffic stayed open; set rtc.livekit.networkMode=pod or disable networkPolicy.enabled" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tuwunel.fullname" . }}
+  labels:
+    {{- include "tuwunel.labels" . | nindent 4 }}
+spec:
+  # Every pod of this release: name and instance only, no component label, so
+  # the homeserver, the RTC pods and the test pod are all selected.
+  podSelector:
+    matchLabels:
+      {{- include "tuwunel.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "tuwunel.selectorLabels" . | nindent 14 }}
+    {{- with .Values.networkPolicy.ingress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "tuwunel.selectorLabels" . | nindent 14 }}
+    {{- with .Values.networkPolicy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

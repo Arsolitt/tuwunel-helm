@@ -24,20 +24,30 @@
        includeServerName=false the apex is in no route at all. */}}
 {{- $wellKnown := (get (get .Values.config "global" | default dict) "well_known" | default dict) -}}
 {{- $delegated := get $wellKnown "server" -}}
-{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name") -}}
+{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) }}
 {{- $hostnames := list -}}
 {{- $apexHostnames := list -}}
 {{- if .Values.includeServerName -}}
 {{- if $delegated }}{{ $apexHostnames = append $apexHostnames $serverNameHost }}{{ else }}{{ $hostnames = append $hostnames $serverNameHost }}{{ end -}}
 {{- end -}}
-{{- if $delegated }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" $delegated "label" "config.global.well_known.server")) }}{{ end -}}
-{{- range .Values.gateway.hostnames }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" . "label" "gateway.hostnames")) }}{{ end -}}
+{{- if $delegated }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" $delegated "label" "config.global.well_known.server" "allowWildcard" false)) }}{{ end -}}
+{{- /* gateway.hostnames are further names for the homeserver route, aliases the
+       operator points at the listener, so a wildcard is meaningful here. */}}
+{{- range .Values.gateway.hostnames }}{{ $hostnames = append $hostnames (include "tuwunel.host" (dict "value" . "label" "gateway.hostnames" "allowWildcard" true)) }}{{ end -}}
 {{- /* An empty list is not "no hostnames": the Gateway API matches every
        hostname the listener serves, the opposite of excluding one - so the
        render refuses it rather than emitting a route that claims hosts the
        deployment never configured. */}}
 {{- if not $hostnames -}}
 {{- fail "includeServerName=false leaves the HTTPRoute without a hostname: server_name is its only hostname unless the delegated domain (config.global.well_known.server) or gateway.hostnames supplies one; a route with an empty hostnames list matches every hostname its listener serves" -}}
+{{- end -}}
+{{- /* The schema caps gateway.hostnames itself, but server_name and the
+       delegated host join the rendered lists from other values: an HTTPRoute
+       accepts at most 16 hostnames, so the union of the lists the chart renders
+       is checked here rather than left to the API server. */}}
+{{- $renderedHostnames := concat $hostnames $apexHostnames | uniq -}}
+{{- if gt (len $renderedHostnames) 16 -}}
+{{- fail (printf "gateway renders %d hostnames across its HTTPRoutes (%s), more than the 16 the chart allows for one Gateway exposure: reduce gateway.hostnames" (len $renderedHostnames) (join ", " $renderedHostnames)) -}}
 {{- end -}}
 {{- /* serverNameWellKnownOnly narrows the apex route to the discovery prefix,
        so it needs a delegated domain: without one the apex is the only hostname
@@ -64,7 +74,9 @@ spec:
   parentRefs:
     {{- toYaml $refs | nindent 4 }}
   hostnames:
-    {{- $hostnames | uniq | toYaml | nindent 4 }}
+    {{- range $hostnames | uniq }}
+    - {{ . | quote }}
+    {{- end }}
   {{- /* One catch-all rule: the delegated host answers every path the server
          has, and gateway.hostnames are further names for that same surface.
          The apex route below is the opposite case - it exists so that host's
@@ -105,7 +117,9 @@ spec:
   parentRefs:
     {{- toYaml $refs | nindent 4 }}
   hostnames:
-    {{- $apexHostnames | uniq | toYaml | nindent 4 }}
+    {{- range $apexHostnames | uniq }}
+    - {{ . | quote }}
+    {{- end }}
   rules:
     - matches:
         - path:

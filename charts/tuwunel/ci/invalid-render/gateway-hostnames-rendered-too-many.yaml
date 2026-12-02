@@ -1,0 +1,36 @@
+# MUST fail the render (not the schema): values.schema.json caps
+# gateway.hostnames itself, but server_name and the delegated domain join the
+# rendered hostnames from other values. This fixture stays at the schema's 16
+# extra hostnames minus one - 15 - and adds a delegated domain plus the apex, so
+# the union of the two routes is 17 hostnames, one more than the 16 the chart
+# renders for one Gateway exposure. The cap has to be enforced by the template,
+# not by the API server.
+#
+# expect-error: 16
+server_name: matrix.ci.example
+
+gateway:
+  enabled: true
+  parentRefs:
+    - name: eg
+  hostnames:
+    - h01.ci.example
+    - h02.ci.example
+    - h03.ci.example
+    - h04.ci.example
+    - h05.ci.example
+    - h06.ci.example
+    - h07.ci.example
+    - h08.ci.example
+    - h09.ci.example
+    - h10.ci.example
+    - h11.ci.example
+    - h12.ci.example
+    - h13.ci.example
+    - h14.ci.example
+    - h15.ci.example
+
+config:
+  global:
+    well_known:
+      server: delegate.ci.example

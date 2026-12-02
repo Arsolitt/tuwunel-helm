@@ -7,7 +7,7 @@
 {{- /* server_name is a Matrix name and may carry a port (`matrix.example.com:8448`),
        which the host fields below must not - tuwunel.host drops it (and refuses
        a scheme). Normalised once and used for every rule and TLS host. */}}
-{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name") }}
+{{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) }}
 {{- $delegatedDomain := "" }}
 {{- /* config.global is a free-form passthrough map, so `config: {global: null}`
        is valid values: reading it defensively keeps a nulled block from
@@ -17,9 +17,28 @@
 {{- $isDelegatedDomain := get $wellKnown "server" }}
 {{- if $isDelegatedDomain }}
 {{- /* A host field, so the port the delegated domain may carry is dropped:
-       tuwunel.host owns that normalisation for every host this chart renders. */}}
-{{- $delegatedDomain = include "tuwunel.host" (dict "value" $isDelegatedDomain "label" "config.global.well_known.server") }}
+       tuwunel.host owns that normalisation for every host this chart renders.
+       It is an apex-side name, never a wildcard. */}}
+{{- $delegatedDomain = include "tuwunel.host" (dict "value" $isDelegatedDomain "label" "config.global.well_known.server" "allowWildcard" false) }}
 {{- end }}
+{{- /* A delegation to the apex itself is a legal configuration, but the two
+       hosts are then the same host: one rule carries both roles, and its host
+       must not appear twice in the TLS list either. */}}
+{{- $selfDelegated := and $isDelegatedDomain (eq $delegatedDomain $serverNameHost) }}
+{{- $extraHosts := list }}
+{{- range .Values.ingress.extraHosts }}
+{{- /* Extra hostnames are aliases the operator points at this Ingress, so a
+       wildcard is meaningful here and only here. */}}
+{{- $extraHosts = append $extraHosts (include "tuwunel.host" (dict "value" . "label" "ingress.extraHosts" "allowWildcard" true)) }}
+{{- end }}
+{{- /* The TLS list is built once, deduplicated: a self-delegation otherwise
+       renders the same certificate name twice, and a duplicate in the TLS block
+       is accepted without complaint and never useful. */}}
+{{- $tlsHosts := list }}
+{{- if $includeServerName }}{{ $tlsHosts = append $tlsHosts $serverNameHost }}{{ end }}
+{{- if $delegatedDomain }}{{ $tlsHosts = append $tlsHosts $delegatedDomain }}{{ end }}
+{{- range $extraHosts }}{{ $tlsHosts = append $tlsHosts . }}{{ end }}
+{{- $tlsHosts = $tlsHosts | uniq }}
 {{- /* With the apex excluded and nothing else supplying a host, every rule and
        TLS entry below is empty - an Ingress the API server accepts and no
        request ever matches. Refused here rather than rendered, and before the
@@ -36,6 +55,13 @@
        first. */}}
 {{- if and $wellKnownOnly (not $delegatedDomain) }}
 {{- fail "serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only host this Ingress serves, so narrowing it to /.well-known/matrix would leave every other path unroutable" }}
+{{- end }}
+{{- /* A self-delegation collapses the apex rule into the catch-all below: the
+       one host serves both the discovery documents and the client API, so the
+       only host cannot be narrowed to discovery - and leaving the value on
+       silently would make it look as if it had been. */}}
+{{- if and $wellKnownOnly $selfDelegated }}
+{{- fail (printf "serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (%s), so that host carries both the discovery documents and the client API; drop the value to keep the catch-all rule, or delegate to a different host" $serverNameHost) }}
 {{- end }}
 {{- $new := false }}
 {{- if .Capabilities.APIVersions.Has "networking.k8s.io/v1" -}}
@@ -63,24 +89,18 @@ spec:
   {{- if .Values.ingress.tls }}
   tls:
     - hosts:
-        {{- if $includeServerName }}
-        - {{ $serverNameHost }}
+        {{- range $tlsHosts }}
+        - {{ . | quote }}
         {{- end }}
-        {{- /* config.global.well_known.server is empty on a non-delegated
-               install, so an unguarded entry here renders a null host and the
-               API server refuses the Ingress with
-               `spec.tls[0].hosts[1]: Invalid value: ""`. */}}
-        {{- if $delegatedDomain }}
-        - {{ $delegatedDomain }}
-        {{- end }}
-      {{- range .Values.ingress.extraHosts }}
-        - {{ include "tuwunel.host" (dict "value" . "label" "ingress.extraHosts") }}
-      {{- end }}
       secretName: {{ .Values.ingress.tlsSecretName | default (printf "%s-tls" $fullName) }}
   {{- end }}
   rules:
-    {{- if and $isDelegatedDomain $includeServerName }}
-    - host: {{ $serverNameHost }}
+    {{- /* The narrow apex rule exists only while the apex is a different host
+           from the delegated one: on a self-delegation the catch-all below
+           already serves that host with every path, and a second rule for the
+           same host would split its path set across two rules for no gain. */}}
+    {{- if and $isDelegatedDomain $includeServerName (not $selfDelegated) }}
+    - host: {{ $serverNameHost | quote }}
       http:
         paths:
           - path: "/.well-known/matrix"
@@ -142,9 +162,9 @@ spec:
            includeServerName renders it. */}}
     {{- if or $isDelegatedDomain $includeServerName }}
     {{- if $isDelegatedDomain }}
-    - host: {{ $delegatedDomain }}
+    - host: {{ $delegatedDomain | quote }}
     {{- else }}
-    - host: {{ $serverNameHost }}
+    - host: {{ $serverNameHost | quote }}
     {{- end }}
       http:
         paths:
@@ -163,8 +183,8 @@ spec:
               servicePort: {{ $servicePort }}
               {{- end }}
     {{- end }}
-    {{- range .Values.ingress.extraHosts }}
-    - host: {{ include "tuwunel.host" (dict "value" . "label" "ingress.extraHosts") }}
+    {{- range $extraHosts }}
+    - host: {{ . | quote }}
       http:
         paths:
           - path: {{ $ingressPath }}

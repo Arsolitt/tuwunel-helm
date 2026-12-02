@@ -1,6 +1,42 @@
-Tuwunel helm chart has been installed. You can access the server from within the k8s cluster using:
+{{- /* The in-cluster address uses the Service name and namespace: appending
+       cluster.local would be wrong on a cluster with another DNS domain. */ -}}
+{{- $exposure := "" -}}
+{{- if .Values.ingress.enabled -}}
+{{- /* Host fields are normalised the same way the Ingress renders them, so the
+       notes name the host that actually reaches the manifest (no port, lower
+       case, wildcard allowed only for the extra aliases). */ -}}
+{{- $ingressHosts := list -}}
+{{- if .Values.includeServerName }}{{ $ingressHosts = append $ingressHosts (include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false)) }}{{ end -}}
+{{- $wellKnown := (get (get .Values.config "global" | default dict) "well_known" | default dict) -}}
+{{- $delegated := get $wellKnown "server" -}}
+{{- if $delegated }}{{ $ingressHosts = append $ingressHosts (include "tuwunel.host" (dict "value" $delegated "label" "config.global.well_known.server" "allowWildcard" false)) }}{{ end -}}
+{{- range .Values.ingress.extraHosts }}{{ $ingressHosts = append $ingressHosts (include "tuwunel.host" (dict "value" . "label" "ingress.extraHosts" "allowWildcard" true)) }}{{ end -}}
+{{- $ingressLines := list -}}
+{{- range $ingressHosts | uniq -}}
+{{- $ingressLines = append $ingressLines (printf "  - %s" .) -}}
+{{- end -}}
+{{- $exposure = printf "Exposure: Ingress (class %s) serving:\n%s" (.Values.ingress.class | default "default") (join "\n" $ingressLines) -}}
+{{- else if .Values.gateway.enabled -}}
+{{- $exposure = printf "Exposure: Gateway API HTTPRoutes attached to %d parent Gateway(s)." (len .Values.gateway.parentRefs) -}}
+{{- else if eq .Values.service.type "LoadBalancer" -}}
+{{- $exposure = printf "Exposure: Service type LoadBalancer, port %v." .Values.service.port -}}
+{{- else if eq .Values.service.type "NodePort" -}}
+{{- $exposure = printf "Exposure: Service type NodePort, port %v." .Values.service.port -}}
+{{- else -}}
+{{- $exposure = printf "Exposure: ClusterIP only. Enable ingress or gateway, switch service.type, or\nport-forward: kubectl -n %s port-forward svc/%s %v" .Release.Namespace (include "tuwunel.fullname" .) .Values.service.port -}}
+{{- end -}}
+{{- if .Values.rtc.enabled -}}
+{{- $exposure = printf "%s\n\nMatrix RTC is enabled; clients use the LiveKit host %s." $exposure .Values.rtc.domain -}}
+{{- end -}}
+Tuwunel helm chart has been installed.
 
-  {{ template "tuwunel.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+In-cluster address (append the cluster's DNS search domain, or use the short
+name):
+
+  {{ include "tuwunel.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+{{ $exposure }}
 
 WARNING:  Scaling the StatefulSet will probably cause failures and quiet data corruption.
 
+Run `helm test {{ .Release.Name }} -n {{ .Release.Namespace }}` to verify the release.

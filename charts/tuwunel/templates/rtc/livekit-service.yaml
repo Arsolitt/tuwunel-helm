@@ -11,18 +11,83 @@
 {{- if not (regexMatch "^[0-9]+$" $port) }}
 {{- fail (printf "rtc.livekit.config.port: %q is not a port number - it has to be digits only, because the same value is rendered as the LiveKit container port, the port of %s-livekit and the backend port of the RTC Ingress and the RTC HTTPRoute" $port (include "tuwunel.fullname" .)) }}
 {{- end }}
+{{- if or (lt (atoi $port) 1) (gt (atoi $port) 65535) }}
+{{- fail (printf "rtc.livekit.config.port: %s is outside the valid port range 1-65535, and it is rendered verbatim as the LiveKit container port, the port of %s-livekit and the backend port of the RTC Ingress and the RTC HTTPRoute" $port (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- /* The values file bounds each port on its own; the rules below are the
+       cross-field ones it cannot express. All comparisons normalize to strings
+       first, because the same key arrives as a number from YAML and as a string
+       from --set. */}}
+{{- $tcp := "" }}
+{{- if hasKey $rtcConfig "tcp_port" }}
+{{- $tcp = get $rtcConfig "tcp_port" | toString }}
+{{- end }}
+{{- if $tcp }}
+{{- if not (regexMatch "^[0-9]+$" $tcp) }}
+{{- fail (printf "rtc.livekit.config.rtc.tcp_port: %q is not a port number - it has to be digits only, because the LiveKit container binds it and %s-livekit exposes it as rtc-tcp" $tcp (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- if or (lt (atoi $tcp) 1) (gt (atoi $tcp) 65535) }}
+{{- fail (printf "rtc.livekit.config.rtc.tcp_port: %s is outside the valid port range 1-65535, and it is rendered verbatim as the LiveKit container port and as rtc-tcp on %s-livekit" $tcp (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- /* Two TCP entries on one Service with the same port number are rejected by
+       the API server. The UDP port is allowed to reuse a TCP number: its entry
+       has a different name and protocol, so the Service stays valid. */}}
+{{- if eq $port $tcp }}
+{{- fail (printf "rtc.livekit.config.port and rtc.livekit.config.rtc.tcp_port are both %s: the %s-livekit Service would declare two TCP ports with the same port number, which the API server rejects; give the RTC TCP port a distinct value" $port (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- end }}
 {{- $udp := "" }}
+{{- if hasKey $rtcConfig "udp_port" }}
+{{- $udp = get $rtcConfig "udp_port" | toString }}
+{{- end }}
+{{- if $udp }}
+{{- if not (regexMatch "^[0-9]+$" $udp) }}
+{{- fail (printf "rtc.livekit.config.rtc.udp_port: %q is not a port number - it has to be digits only, because the LiveKit container binds it and %s-livekit exposes it as rtc-udp" $udp (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- if or (lt (atoi $udp) 1) (gt (atoi $udp) 65535) }}
+{{- fail (printf "rtc.livekit.config.rtc.udp_port: %s is outside the valid port range 1-65535, and it is rendered verbatim as the LiveKit container port and as rtc-udp on %s-livekit" $udp (include "tuwunel.fullname" .)) }}
+{{- end }}
+{{- end }}
 {{- if eq $livekit.networkMode "pod" }}
   {{- /* A Service forwards one port per entry - a media port *range* cannot be
          forwarded, so in pod mode the range has to collapse into a single
          multiplexed UDP port. Both halves of that rule fail the render: a range
          as udp_port, and a range-only configuration with no udp_port at all. */}}
-  {{- $udp = (get $rtcConfig "udp_port" | default "") | toString }}
   {{- if contains "-" $udp }}
     {{- fail "rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot expose a UDP port range; set a single port (e.g. 7882) or use rtc.livekit.networkMode=hostNetwork" }}
   {{- end }}
   {{- if and (not $udp) (hasKey $rtcConfig "port_range_start") }}
     {{- fail "rtc.livekit.networkMode=pod needs rtc.livekit.config.rtc.udp_port: a Kubernetes Service cannot forward rtc.livekit.config.rtc.port_range_start/end, so media would have no path to the pod (use a single udp_port, or networkMode=hostNetwork)" }}
+  {{- end }}
+{{- else }}
+  {{- /* hostNetwork only: the pod binds the range itself, and in pod mode the
+         rendered LiveKit config drops it, so it is not checked there. */}}
+  {{- $hasRangeStart := hasKey $rtcConfig "port_range_start" }}
+  {{- $hasRangeEnd := hasKey $rtcConfig "port_range_end" }}
+  {{- if or $hasRangeStart $hasRangeEnd }}
+  {{- if not (and $hasRangeStart $hasRangeEnd) }}
+  {{- fail "rtc.livekit.config.rtc.port_range_start and rtc.livekit.config.rtc.port_range_end go together: set both halves of the UDP media range, or neither" }}
+  {{- end }}
+  {{- $rangeStart := get $rtcConfig "port_range_start" | toString }}
+  {{- $rangeEnd := get $rtcConfig "port_range_end" | toString }}
+  {{- if not (regexMatch "^[0-9]+$" $rangeStart) }}
+  {{- fail (printf "rtc.livekit.config.rtc.port_range_start: %q is not a port number - it has to be digits only" $rangeStart) }}
+  {{- end }}
+  {{- if or (lt (atoi $rangeStart) 1) (gt (atoi $rangeStart) 65535) }}
+  {{- fail (printf "rtc.livekit.config.rtc.port_range_start: %s is outside the valid port range 1-65535" $rangeStart) }}
+  {{- end }}
+  {{- if not (regexMatch "^[0-9]+$" $rangeEnd) }}
+  {{- fail (printf "rtc.livekit.config.rtc.port_range_end: %q is not a port number - it has to be digits only" $rangeEnd) }}
+  {{- end }}
+  {{- if or (lt (atoi $rangeEnd) 1) (gt (atoi $rangeEnd) 65535) }}
+  {{- fail (printf "rtc.livekit.config.rtc.port_range_end: %s is outside the valid port range 1-65535" $rangeEnd) }}
+  {{- end }}
+  {{- if gt (atoi $rangeStart) (atoi $rangeEnd) }}
+  {{- fail (printf "rtc.livekit.config.rtc.port_range_start %s is greater than rtc.livekit.config.rtc.port_range_end %s: the UDP media range would be empty" $rangeStart $rangeEnd) }}
+  {{- end }}
+  {{- if and $tcp (ge (atoi $tcp) (atoi $rangeStart)) (le (atoi $tcp) (atoi $rangeEnd)) }}
+  {{- fail (printf "rtc.livekit.config.rtc.tcp_port %s lies inside rtc.livekit.config.rtc.port_range_start/end %s-%s: LiveKit would bind the same number as its RTC TCP port and as a UDP media port; move the range or the TCP port" $tcp $rangeStart $rangeEnd) }}
+  {{- end }}
   {{- end }}
 {{- end }}
 apiVersion: v1
@@ -49,6 +114,9 @@ spec:
   {{- if $livekit.service.loadBalancerIP }}
   loadBalancerIP: {{ $livekit.service.loadBalancerIP | quote }}
   {{- end }}
+  {{- if $livekit.service.loadBalancerClass }}
+  loadBalancerClass: {{ $livekit.service.loadBalancerClass | quote }}
+  {{- end }}
   {{- if $livekit.service.loadBalancerSourceRanges }}
   loadBalancerSourceRanges:
     {{- toYaml $livekit.service.loadBalancerSourceRanges | nindent 4 }}
@@ -59,9 +127,9 @@ spec:
       port: {{ $port }}
       targetPort: http
       protocol: TCP
-    {{- if (get $rtcConfig "tcp_port") }}
+    {{- if $tcp }}
     - name: rtc-tcp
-      port: {{ get $rtcConfig "tcp_port" }}
+      port: {{ $tcp }}
       targetPort: rtc-tcp
       protocol: TCP
     {{- end }}

@@ -5,7 +5,14 @@ metadata:
   name: {{ template "tuwunel.fullname" . }}-data
   labels:
     {{- include "tuwunel.labels" . | nindent 4 }}
-  {{- with .Values.pvcAnnotations }}
+  {{- $annotations := .Values.pvcAnnotations | default dict }}
+  {{- if .Values.persistence.data.retain }}
+  {{- if and (hasKey $annotations "helm.sh/resource-policy") (ne (toString (index $annotations "helm.sh/resource-policy")) "keep") }}
+  {{- fail (printf "pvcAnnotations sets helm.sh/resource-policy to %q while persistence.data.retain is true; set persistence.data.retain=false or drop the annotation" (toString (index $annotations "helm.sh/resource-policy"))) }}
+  {{- end }}
+  {{- $annotations = merge (dict "helm.sh/resource-policy" "keep") $annotations }}
+  {{- end }}
+  {{- with $annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
