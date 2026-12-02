@@ -116,7 +116,7 @@ its own.
 | `config.global.allow_registration` | boolean | `false` | Must be a TOML boolean. Opening registration needs a token (`registration_token` / `registration_token_file`), or the explicit `yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse` opt-in — with neither, startup fails. |
 | `config.global.allow_federation` | boolean | `false` | Must be a TOML boolean. Federation is off unless you turn it on; see [Federation and delegation](./federation.md). |
 | `config.global.trusted_servers` | string list (not shape-checked) | `[]` | Written as-is; matters only while federating. |
-| `config.global.log` | a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug` | `"info"` | The only log-level knob — there is no `RUST_LOG` in tuwunel. The schema accepts the named levels and directive lists, but not a bare typo like `verbose`. Directive support is a relaxation of the earlier level-only rule, so no existing value stops working. |
+| `config.global.log` | a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug` | `"info"` | The only log-level knob — there is no `RUST_LOG` in tuwunel. The schema accepts the named levels and directive lists, but not a bare typo like `verbose`. The grammar is deliberately narrower than EnvFilter: a standalone `off` and span directives (`tuwunel[span]=debug`, including span-field forms) are valid EnvFilter yet rejected by the schema, so a bare typo such as `verbose` cannot be read as a target directive. Directive support is a relaxation of the earlier level-only rule, so no existing value stops working. |
 | `config.global.ip_source` | enum of 8 values | unset (server default `connect_info`) | Read the client IP from a proxy header. A misspelled value is rejected at render time; an unset value makes every client look like the ingress. |
 | `config.global.ip_source_trusted_subnets` | string list | unset | Peers in these CIDRs keep their connection address instead of the header value — the in-cluster pod CIDR belongs here. |
 | `config.global.db_pool_max_workers` | integer ≥ 1 | unset (upstream `2048`) | RocksDB worker/pool size. Upstream's default can exceed the pod's task limit on a many-core node and fail startup with `EAGAIN`; roughly the CPU limit is plenty. |
@@ -471,7 +471,10 @@ Three properties of this gate are worth remembering:
   cleanly and are decided by the server at startup.
 - `config.global.log` accepts the five named levels and tracing-subscriber directive lists such as
   `info,tuwunel=debug`. A bare value that is neither — `verbose`, say — is rejected at schema time;
-  the directive form is a relaxation of the earlier level-only rule, not a breaking change.
+  the directive form is a relaxation of the earlier level-only rule, not a breaking change. The
+  grammar stops short of full EnvFilter on purpose: a standalone `off` and span directives
+  (`tuwunel[span]=debug`, span-field forms included) are valid EnvFilter but rejected by the
+  schema, so a bare typo such as `verbose` cannot be read as a target directive.
 
 ### Render-time guards
 

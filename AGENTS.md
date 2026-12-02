@@ -112,9 +112,12 @@ rule below) and never publishes.
   schedule can fire inside the wait window) or the crontab's SIGUSR2 from a container sharing the
   server's PID namespace, has to produce a backup repository, and is then restored into a fresh
   database path that a second server has to boot and serve from. `hack/runtime-check.sh` hardcodes
-  no env name, path or probe - it is the only job that can see a config value written with the
-  wrong TOML type (`allow_federation = "false"` makes tuwunel exit 1 at startup) or a readiness
-  path that answers 403 in the default federation-disabled configuration; the other jobs check
+  only four fallbacks - the `LIVEKIT_KEY`/`LIVEKIT_SECRET` credential names, `/data/db` when the
+  render names no database path, and `busybox:1.37` for the crontab signal fallback - and otherwise
+  takes every env name, path and probe from the render; it is the only job that can see a config
+  value written with the wrong TOML type (`allow_federation = "false"` makes tuwunel exit 1 at
+  startup) or a readiness path that answers 403 in the default federation-disabled configuration;
+  the other jobs check
   manifest shape only and never read the rendered config file. `ci/render-only/` is not started.
 - `kind` - `helm/kind-action` with `install_only: true` (the script owns the cluster lifetime and
   its name), a warning-only GHCR login, then `hack/kind-check.sh "$CHART_DIR"`: installs the
@@ -124,8 +127,8 @@ rule below) and never publishes.
   (`cannot replace the live headless Service`, `must be deleted and recreated`), and installs a
   fresh NodePort release from `ci/nodeport-values.yaml`. That is the only transition it proves:
   the `loadBalancerClass` immutability guard is upgrade-only (`lookup` is empty under
-  `helm template`), and kind cannot create a classed LoadBalancer, so neither the kind job nor a
-  plain render exercises it. Both fixtures disable persistence: kind ships no default StorageClass.
+  `helm template`), and the kind fixtures set no `loadBalancerClass`, so neither the kind job nor a
+  plain render exercises the class branch. Both fixtures disable persistence: kind ships no default StorageClass.
   `timeout-minutes: 20`, `packages: read`.
 - `release-tag` - a `push` of a `v<version>` tag only, and it runs before the gates. It resolves the
   release with `hack/release.sh --check "$GITHUB_REF_NAME"` - the same script that cuts the tag, so

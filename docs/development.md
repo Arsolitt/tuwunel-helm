@@ -269,7 +269,7 @@ Run these from the repository root. Every one of them is also what CI runs.
 | `python3 hack/docs-check.py` | relative documentation links resolve, heading anchors exist, and every `server_name:` YAML snippet still renders through the chart |
 | `python3 hack/check-secrets.py` | no tracked YAML carries a plaintext Secret, and no tracked `*.sops.yaml` lacks `sops:` metadata |
 | `hack/runtime-check.sh charts/tuwunel` | the real image starts per scenario, the rendered probe exits 0, the readiness URL answers 200, RTC pods start where rendered, and the backup plus restore drill works where the scenario enables backups |
-| `hack/kind-check.sh charts/tuwunel` | the previous release installs and upgrades on a real API server, the headless to NodePort transition is refused, and a fresh NodePort release installs. It proves that refusal only: the `loadBalancerClass` guard is upgrade-only and kind cannot create a classed LoadBalancer |
+| `hack/kind-check.sh charts/tuwunel` | the previous release installs and upgrades on a real API server, the headless to NodePort transition is refused, and a fresh NodePort release installs. It proves that refusal only: the `loadBalancerClass` guard is upgrade-only, and the kind fixtures set no class — the kind API server accepts a classed LoadBalancer, but no fixture uses one, so the class-transition branch is not exercised by this gate |
 | the same lint and render loops with Helm 3.22.1 on `PATH` | the chart still renders on the oldest supported Helm line, as `lint-helm3` runs it |
 
 ```console

@@ -245,7 +245,7 @@ The `config` section is converted directly into the tuwunel configuration file. 
 | `config.global.allow_federation`            | Whether to allow federating with other Matrix servers                                       | `false`                  |
 | `config.global.trusted_servers`             | Servers to trust when federating                                                            | `[]`                     |
 | `config.global.tls`                         | TLS configuration                                                                           | `{}`                     |
-| `config.global.log`                         | Log level: a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug`; the schema accepts either shape, not a bare typo | `info`                   |
+| `config.global.log`                         | Log level: a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug`. Standalone `off` and span directives such as `tuwunel[span]=debug` are valid tracing-subscriber/EnvFilter forms but deliberately not accepted, so a bare typo stays detectable | `info`                   |
 | `config.global.ip_source`                   | Where the client IP is read from (`connect_info` plus 7 header sources); see below          | unset (`connect_info`)   |
 | `config.global.ip_source_trusted_subnets`   | CIDRs that keep their connection address instead of `ip_source`                             | unset (`[]`)             |
 | `config.global.db_pool_max_workers`         | RocksDB thread pool size; upstream default 2048 can exceed the pod task limit                | unset (upstream `2048`)  |
@@ -334,12 +334,14 @@ rendered for a `LoadBalancer` only, `externalIPs` for every type. `loadBalancerI
 upstream and ignored when `loadBalancerClass` names a non-default provider; prefer
 `loadBalancerClass` on new installs.
 
-`loadBalancerClass` is immutable once the Service has been a `LoadBalancer`: adding it, changing it
-or removing it on a live release is refused by the API server. On a cluster-connected upgrade the
-chart reads the live Service with `lookup` and fails the render first, printing the
-`kubectl delete service` command to run before repeating the upgrade. The guard is upgrade-only:
-`lookup` is empty under `helm template` and `helm lint`, and the `kind` gate cannot create a
-classed LoadBalancer, so neither exercises it.
+`loadBalancerClass` is immutable only while both the live and the rendered Service are
+`LoadBalancer`s: adding it, changing it or removing it then changes who programs the Service, and
+the API server refuses the update. On a cluster-connected upgrade the chart reads the live Service
+with `lookup` and fails the render first, printing the `kubectl delete service` command to run
+before repeating the upgrade. Changing `service.type` away from `LoadBalancer` is allowed by the
+API and is not guarded. The guard is upgrade-only: `lookup` is empty under `helm template` and
+`helm lint`, and the kind fixtures set no `loadBalancerClass`, so neither exercises the class
+branch.
 
 `service.port` is rendered into the Service, the Ingress backends, the container port and
 `TUWUNEL_PORT`. Setting `config.global.port` to a different number fails the render instead of

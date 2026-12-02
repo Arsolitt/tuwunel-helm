@@ -463,19 +463,20 @@ Usage: {{ include "tuwunel.assertServiceTransition" . }}
     {{- if and $liveVIP (or (eq $renderedIP "None") (and $renderedIP (ne $renderedIP $liveIP))) -}}
       {{- fail (printf "service.type=%q/service.clusterIP=%q cannot replace the live Service %q (clusterIP %q): a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:\n\n  kubectl -n %s delete service %s" $type $wantedIP $fullname $liveIP .Release.Namespace $fullname) -}}
     {{- end -}}
-    {{- /* loadBalancerClass is immutable once set as well: adding it, removing
-           it or pointing it at another controller changes who programs the
-           Service, and the API server refuses the update once the type has
-           been a LoadBalancer (`may not change once set`). The rendered value
-           mirrors the template: empty unless the Service is a LoadBalancer
-           with an explicit class. */ -}}
+    {{- /* Kubernetes enforces loadBalancerClass immutability only while both
+           the live and the rendered Service are LoadBalancers: adding,
+           changing or removing the class then changes who programs the
+           Service, and the API server refuses the update (`may not change
+           once set`). A type change that adds or drops the class is accepted
+           by the API. The rendered value mirrors the template: empty unless
+           the Service is a LoadBalancer with an explicit class. */ -}}
     {{- $liveLBC := dig "spec" "loadBalancerClass" "" $live | toString -}}
     {{- $wantedLBC := "" -}}
     {{- if and (eq $type "LoadBalancer") .Values.service.loadBalancerClass -}}
       {{- $wantedLBC = .Values.service.loadBalancerClass | toString -}}
     {{- end -}}
     {{- $liveType := dig "spec" "type" "" $live | toString -}}
-    {{- if and (or (eq $liveType "LoadBalancer") (eq $type "LoadBalancer")) (ne $liveLBC $wantedLBC) -}}
+    {{- if and (eq $liveType "LoadBalancer") (eq $type "LoadBalancer") (ne $liveLBC $wantedLBC) -}}
       {{- fail (printf "service.type=%q/service.loadBalancerClass=%q cannot replace the live Service %q (loadBalancerClass %q): a LoadBalancer Service's spec.loadBalancerClass is immutable once set, so the Service must be deleted and recreated. Run:\n\n  kubectl -n %s delete service %s" $type $wantedLBC $fullname $liveLBC .Release.Namespace $fullname) -}}
     {{- end -}}
   {{- end -}}

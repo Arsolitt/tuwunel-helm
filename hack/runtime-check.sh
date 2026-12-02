@@ -12,9 +12,11 @@
 # a readiness path that answers 403 while federation is disabled leaves the pod
 # permanently NotReady.
 #
-# So every fixture is rendered, then driven by what that render *says* - this
-# script hardcodes no env name, no path and no probe (the LiveKit credential
-# names are the one pair it must know to prove they reach envsubst):
+# So every fixture is rendered, then driven by what that render *says* - the
+# script's only fixed values are four fallbacks a render may not supply: the
+# LIVEKIT_KEY / LIVEKIT_SECRET credential names it must fake to prove they reach
+# envsubst, /data/db when the render names no database path, and busybox:1.37 for
+# the crontab signal fallback:
 #
 #   1. `helm template` the fixture and parse the manifests (python3 + PyYAML);
 #   2. read the `tuwunel` container (image, command, args, env, ports, probes),

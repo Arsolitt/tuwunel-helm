@@ -255,11 +255,13 @@ Run the printed command, then repeat `helm upgrade`. The replacement Service is 
 StatefulSet loses its stable per-pod DNS name (`<pod>.<fullname>.<namespace>.svc`); move anything
 that used it to the Service address. The chart never deletes the Service for you.
 
-`spec.loadBalancerClass` is immutable once the Service has been a `LoadBalancer`, too: adding it,
-changing it or removing it on a live release is refused by the API server. The same guard catches
-it first and prints the same delete/recreate command. It is upgrade-only by nature - `lookup`
-returns nothing under `helm template`, and the `kind` gate cannot create a classed LoadBalancer, so
-neither a render nor the kind job exercises it.
+`spec.loadBalancerClass` is immutable, too, but only while both the live and the rendered Service
+are `LoadBalancer`s: adding it, changing it or removing it then is refused by the API server. The
+same guard catches it first and prints the same delete/recreate command. Changing `service.type`
+away from `LoadBalancer` - or to it from another type - is allowed by the API and is not guarded.
+It is upgrade-only by nature - `lookup` returns nothing under `helm template`, and the kind
+fixtures set no `loadBalancerClass`, so neither a render nor the kind job exercises the class
+branch.
 
 ### PVC: access mode, storage class and size
 

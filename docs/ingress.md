@@ -60,10 +60,12 @@ Error: execution error at (tuwunel/templates/tuwunnel/service.yaml): service.typ
 ```
 
 The same refusal covers the reverse direction (a live VIP Service being replaced by a headless one).
-`service.loadBalancerClass` is immutable once the Service has been a `LoadBalancer` as well: adding,
-changing or removing it on a live release is refused with the same delete/recreate command. That
-guard is upgrade-only — `lookup` returns nothing under `helm template`/`lint` and the `kind` gate
-cannot create a classed LoadBalancer, so neither exercises it.
+`service.loadBalancerClass` is immutable as well, but only while both the live and the rendered
+Service are `LoadBalancer`s: adding, changing or removing it then is refused with the same
+delete/recreate command, while changing `service.type` away from `LoadBalancer` is allowed by the
+API and is not guarded. That guard is upgrade-only — `lookup` returns nothing under
+`helm template`/`lint` and the kind fixtures set no `loadBalancerClass`, so neither exercises the
+class branch.
 Moving off `clusterIP: None` is not just an object change: the StatefulSet keeps the Service as its
 governing Service, but per-pod DNS (`<pod>.<service>.<namespace>.svc`) is a property of a headless
 Service. Once the Service is no longer headless that name stops resolving; the Service DNS name

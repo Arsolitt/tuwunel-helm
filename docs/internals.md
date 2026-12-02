@@ -224,7 +224,7 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | Reserved annotation | `podAnnotations` (homeserver or LiveKit) sets a chart checksum | `podAnnotations must not set the reserved annotation "checksum/config" (value "forced"): the chart computes it to decide when the pod has to restart` (the LiveKit pod names `checksum/livekit-config`) |
 | Service transition, headless | the live Service is headless and the render no longer is | `service.type="NodePort"/service.clusterIP="None" cannot replace the live headless Service "ci-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by `kubectl -n <namespace> delete service <fullname>` |
 | Service transition, VIP | the live Service has a VIP and the render changes or removes it | `service.type="ClusterIP"/service.clusterIP="None" cannot replace the live Service "ci-tuwunel" (clusterIP "10.43.0.12"): a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by the delete command |
-| Service transition, loadBalancerClass | either the live Service or the rendered Service is a `LoadBalancer` and `spec.loadBalancerClass` differs (add, change or remove) | `service.type="LoadBalancer"/service.loadBalancerClass="example.com/other" cannot replace the live Service "ci-tuwunel" (loadBalancerClass "example.com/lb"): a LoadBalancer Service's spec.loadBalancerClass is immutable once set, so the Service must be deleted and recreated. Run:` followed by the delete command |
+| Service transition, loadBalancerClass | the live Service and the rendered Service are both `LoadBalancer`s and `spec.loadBalancerClass` differs (add, change or remove); a type change away from `LoadBalancer` is not guarded | `service.type="LoadBalancer"/service.loadBalancerClass="example.com/other" cannot replace the live Service "ci-tuwunel" (loadBalancerClass "example.com/lb"): a LoadBalancer Service's spec.loadBalancerClass is immutable once set, so the Service must be deleted and recreated. Run:` followed by the delete command |
 | Backup path collision | `backup.path` is `/data`, `/tmp` or `/tmp/config` | `backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config` |
 | Backup path inside data | `backup.path` is any path under `/data/` (for example `/data/backups` or `/data/db`) | `backup.path "/data/db" is inside the chart-owned data mount /data; the backup volume must not shadow the data volume or the database, so choose a directory outside /data` |
 | Backup path equals the database path | `backup.path` equals `config.global.database_path` | `backup.path "/backups" is also config.global.database_path; the backup volume would cover the database, so choose a separate directory` |
@@ -266,15 +266,16 @@ Two properties cut across the table:
 
 - **Paths are normalized before they are compared.** Every container path is trimmed, an empty or
   relative path is refused, a doubled slash and a `.` or `..` segment are refused, and one trailing
-  slash is removed (`/backups/` becomes `/backups`; `/` stays `/`). The values are not rewritten,
-  except that `backup.path`, `config.global.database_path` (rendered as `TUWUNEL_DATABASE_PATH`) and
-  the injected or explicit `database_backup_path` render the normalized form; the comparison of an
-  explicit `database_backup_path` to `backup.path` also happens after normalization. The backup-path
-  checks run only while `backup.enabled` is true, because that is the only time the path is mounted.
+  slash is removed (`/backups/` becomes `/backups`; `/` stays `/`). `backup.path` and
+  `config.global.database_path` (rendered as `TUWUNEL_DATABASE_PATH`) render the normalized form,
+  and only the chart-injected `database_backup_path` is written normalized. An explicit
+  `database_backup_path` renders exactly as written but is compared to `backup.path` after
+  normalization. The backup-path checks run only while `backup.enabled` is true, because that is
+  the only time the path is mounted.
 - **The Service-transition guard is upgrade-only.** It reads the live Service through `lookup`,
   which is empty under `helm template` and `helm lint`, so a plain render never fires it. The kind
-  gate cannot exercise the `loadBalancerClass` branch either, because kind cannot create a classed
-  `LoadBalancer` Service.
+  gate does not exercise the `loadBalancerClass` branch either: kind accepts a class, but the kind
+  fixtures set none.
 
 ### Cron validation messages
 
@@ -343,7 +344,7 @@ Above the templates, `Chart.yaml` sets `kubeVersion: '>=1.31.0-0'`, so Helm refu
 | A required block removed (`probes`, `backup`, `gateway`) | `at '': missing property 'probes'` (the same shape for `backup` and `gateway`) |
 | `server_name` empty | `at '/server_name': minLength: got 0, want 1` |
 
-Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. `config.global.log` is a `oneOf` instead: a named level or a `target=level`/comma directive list, so `verbose` fails with `'oneOf' failed`, not an enum message. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`, `serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics` to be present, even when you only intend to disable them — a `null` removes the key instead of merging, so nulling any of those blocks fails here, before a template runs rather than with a nil-pointer template error. `rtc` itself requires `native` and `livekit`. Only the main `image.tag` accepts a `{{ ... }}` template; `initContainer.image.tag`, `busybox.image.tag`, `rtc.jwt.image.tag` and `rtc.livekit.image.tag` use the plain tag pattern and refuse one. See [Configuring the server](./configuration.md) for the value-by-value view.
+Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. `config.global.log` is a `oneOf` instead: a named level or a `target=level`/comma directive list, so `verbose` fails with `'oneOf' failed`, not an enum message. Standalone `off` and span directives such as `tuwunel[span]=debug` are valid tracing-subscriber/EnvFilter forms, but they are deliberately not accepted, so a bare typo stays detectable. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`, `serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics` to be present, even when you only intend to disable them — a `null` removes the key instead of merging, so nulling any of those blocks fails here, before a template runs rather than with a nil-pointer template error. `rtc` itself requires `native` and `livekit`. Only the main `image.tag` accepts a `{{ ... }}` template; `initContainer.image.tag`, `busybox.image.tag`, `rtc.jwt.image.tag` and `rtc.livekit.image.tag` use the plain tag pattern and refuse one. See [Configuring the server](./configuration.md) for the value-by-value view.
 
 ## Reconciliation and rollouts
 
