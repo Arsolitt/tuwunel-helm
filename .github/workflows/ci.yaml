@@ -193,7 +193,7 @@ jobs:
       # its pinned commit and checksum: a key change invalidates the entry, and
       # a restore only saves the download - the checksum still runs below.
       - name: Cache the pinned Kubernetes schema archive
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kubernetes-json-schema.tar.gz
           key: kubernetes-json-schema-${{ env.KUBERNETES_SCHEMA_COMMIT }}-${{ env.KUBERNETES_SCHEMA_SHA256 }}
