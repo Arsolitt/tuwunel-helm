@@ -3,6 +3,35 @@ entries:
   tuwunel:
   - apiVersion: v2
     appVersion: v2.1.0
+    created: "2026-12-02T17:26:28.688824703Z"
+    description: Helm chart for tuwunel - a Matrix homeserver based on Conduit with
+      optional LiveKit RTC support
+    digest: 152dcd234eb6ab0de1697214d0f7276b6be15503268525a0d7bb6dc7ce5394df
+    home: https://github.com/Arsolitt/tuwunel-helm
+    icon: https://raw.githubusercontent.com/Arsolitt/tuwunel-helm/main/charts/tuwunel/icon.svg
+    keywords:
+    - tuwunel
+    - matrix
+    - homeserver
+    - conduit
+    - livekit
+    - element-call
+    - rtc
+    kubeVersion: '>=1.31.0-0'
+    maintainers:
+    - email: arsolitt@gmail.com
+      name: Arsolitt
+      url: https://github.com/Arsolitt
+    name: tuwunel
+    sources:
+    - https://github.com/Arsolitt/tuwunel-helm
+    - https://github.com/matrix-construct/tuwunel
+    type: application
+    urls:
+    - https://github.com/Arsolitt/tuwunel-helm/releases/download/v2.3.0/tuwunel-2.3.0.tgz
+    version: 2.3.0
+  - apiVersion: v2
+    appVersion: v2.1.0
     created: "2026-12-02T09:06:32.061700876Z"
     description: Helm chart for tuwunel - a Matrix homeserver based on Conduit with
       optional LiveKit RTC support
@@ -467,4 +496,4 @@ entries:
     urls:
     - https://github.com/Arsolitt/tuwunel-helm/releases/download/tuwunel-1.0.0/tuwunel-1.0.0.tgz
     version: 1.0.0
-generated: "2026-12-02T09:06:32.061752698Z"
+generated: "2026-12-02T17:26:28.688951359Z"
