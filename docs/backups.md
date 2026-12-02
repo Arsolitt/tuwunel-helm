@@ -6,6 +6,7 @@
 
 - [How tuwunel backups work](#how-tuwunel-backups-work)
 - [Enabling backups](#enabling-backups)
+- [Configuration guards](#configuration-guards)
 - [The scheduled sidecar](#the-scheduled-sidecar)
 - [How the schedule reaches the server](#how-the-schedule-reaches-the-server)
 - [Triggering a backup without the sidecar](#triggering-a-backup-without-the-sidecar)
@@ -53,6 +54,7 @@ The block and its defaults (the full list, with descriptions, is in the [chart R
 |---|---|---|
 | `backup.enabled` | `false` | Creates the PVC, mounts it at `backup.path`, injects the two config keys |
 | `backup.existingClaim` | `""` | Use this claim instead of creating `<fullname>-backup` |
+| `backup.retain` | `true` | Renders `helm.sh/resource-policy: keep` on `<fullname>-backup`, so Helm keeps the repository through `helm uninstall` or when the claim stops being rendered; it does not change the PersistentVolume's reclaim policy ([Storage and media § Claim lifecycle and retention](./storage-and-media.md#claim-lifecycle-and-retention)) |
 | `backup.storageClass` | `""` | Same three-way rule as the data claim: unset/`""` = cluster default, `"-"` = `storageClassName: ""` (bind a pre-created PV), anything else = that class |
 | `backup.accessMode` | `ReadWriteOnce` | `ReadWriteOnce`, `ReadOnlyMany`, `ReadWriteMany` or `ReadWriteOncePod` |
 | `backup.size` | `5Gi` | Size of the backup claim |
@@ -73,11 +75,45 @@ With `backup.enabled: true` the rendered `config.toml` gains the keys — the CI
 
 The values are `backup.path` and the `int` cast of `backup.keep` (so `7`, not `"7"`). A third key, `admin_signal_execute`, joins them when `backup.scheduled` is also true — see [How the schedule reaches the server](#how-the-schedule-reaches-the-server).
 
-> **Warning:** Setting `config.global.database_backup_path` or `config.global.database_backups_to_keep` yourself disables the injection of that key — the template only writes keys you have not written. `backup.path` still mounts the volume at `/backups`, so your override can point the server at a path with no volume behind it. Leave both keys out of `config.global` unless you know where the repository goes; the injection exists precisely so the mount and the config cannot drift apart. See [Configuring the server](./configuration.md) for the general injection rules.
-
-> **Warning:** Keep `backup.path` off the data volume. A backup that shares a volume with the database does not survive losing that volume, and the only guard is the schema's leading-slash pattern on `backup.path` — there is no cross-value check against `persistence.data`.
+> **Note:** Equal explicit values are accepted, but you never need to write them: the chart injects a key only when it is missing, and [Configuration guards](#configuration-guards) refuse a value that disagrees with `backup.*`. Leave the three keys out of `config.global` in normal use — that is one place to configure, not two.
 
 The volume is labelled `app.kubernetes.io/component: tuwunel-backup` and picks up `pvcAnnotations`, like the data claim. `backup.enabled: false` (the default) renders no claim and no mount at all.
+
+## Configuration guards
+
+Backups are configured from one set of values, and an explicit key under `config.global` has to
+agree with them. The render fails instead of letting one source silently win:
+
+| Explicit `config.global` key | Must equal | Error when different |
+| --- | --- | --- |
+| `database_backup_path` | `backup.path` | `config.global.database_backup_path (/backups-old) must equal backup.path (/backups): the chart mounts backup.path and the server writes backups there` |
+| `database_backups_to_keep` | `backup.keep`, in either the string or the integer form | `config.global.database_backups_to_keep (14) must equal backup.keep (7): the chart renders one retention value` |
+| `admin_signal_execute` (only when `backup.scheduled: true`) | `[backup.command]`; the bare command string is accepted too | `config.global.admin_signal_execute ([server backup-database-now]) must equal backup.command (server backup-database): the sidecar's SIGUSR2 runs backup.command, and a different configured command would be overridden` |
+
+Equal values are accepted and skip injection; absent values are injected. The checks run only while
+`backup.enabled` is true — with backups off, those keys are your passthrough config. Leave all three
+out in normal use; writing them only adds a second place to drift.
+
+The mount path is guarded too, before the API server rejects a duplicate mount or a mount silently
+shadows the chart's own:
+
+- `backup.path` may not be `/`, `/data`, `/tmp` or `/tmp/config`, and may not equal any
+  `extraVolumeMounts[].mountPath`:
+
+  ```text
+  Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config
+  ```
+
+- an extra mount may not use one of those three chart-owned paths, may not equal `backup.path`, and
+  may not repeat another extra mount's path.
+
+The backup-path check runs only while `backup.enabled` is true, because that is the only time the
+path is mounted. It is an **exact-path** check: a nested path such as `/data/backups` passes the
+render, and the `backup` volume is mounted over `/data` there — the claim named by
+`backup.existingClaim` (by default `<fullname>-backup`), not the data claim. The nesting is only a
+readability hazard. The repository shares the data claim
+only when `backup.existingClaim` points at that claim (or at another claim used for the data), and
+the chart does not prevent that; keep `/backups` and its own claim.
 
 ## The scheduled sidecar
 
@@ -185,7 +221,10 @@ tuwunel:
 
 To prune explicitly, use the admin room rather than the value: `!admin server delete-backups <keep>` — per the chart README, the argument is a **count**, not a backup id, and `0` deletes every managed backup. Treat that command's semantics as README-level documentation only; the chart cannot validate admin-console behavior.
 
-> **Warning:** If you override `config.global.database_backups_to_keep` in your values instead of using `backup.keep`, Helm's values→JSON parse turns your integer into a TOML float (`database_backups_to_keep = 99.0`), while the chart's own injection casts with `int` and stays an integer. Use `backup.keep`.
+> **Warning:** Use `backup.keep`, not `config.global.database_backups_to_keep`. An explicit key must
+> equal `backup.keep` ([Configuration guards](#configuration-guards)), but even an equal numeric
+> override can render as a TOML float (`database_backups_to_keep = 99.0`) because of Helm's
+> values→JSON parse, while the chart's own injection casts with `int` and stays an integer.
 
 ## Verifying backups exist
 
@@ -223,7 +262,29 @@ That ConfigMap is the **template** — the unresolved text, `${...}` placeholder
 
 ## Restore drill
 
-A restore is a one-shot run of the server with restore flags instead of its normal startup. The chart passes `args` straight to the image's `tuwunel` entrypoint, and the flags below are documented in `tuwunel --help` (the chart itself validates nothing beyond "non-empty strings"). The sequence below is the chart README's, verified end to end there: the server restores `backup_id=1` into a fresh database path and exits 0.
+A restore is a one-shot run of the server with restore flags instead of its normal startup:
+`--restore-backup [<id>]`, `--maintenance` and `--execute "server shutdown"`. The chart passes `args`
+straight to the image's `tuwunel` entrypoint, and the flags are documented in `tuwunel --help` (the
+chart itself validates nothing beyond "non-empty strings"). The sequence below is the chart README's,
+verified end to end there: the server restores `backup_id=1` into a fresh database path and exits 0.
+
+Two properties of the run decide the blast radius:
+
+- **The target is `database_path`, with no separate target flag.** `--restore-backup` writes into the
+  configured database directory (`/data/db` by default). On a live release that is the live
+  database and it is replaced in place. To rehearse, point the container at a **fresh database
+  path** — a fresh claim/install, a clone, or `persistence.data.existingClaim` on a copy — so a
+  failed or unwanted restore cannot touch production.
+- **`--execute` exits, and the StatefulSet restarts it.** The process runs the one admin command and
+  exits 0; the StatefulSet's only job is to keep a pod running, so it restarts the container with
+  the same `args` and the restore happens again. The flags must come back out after a successful
+  run.
+
+The CI runtime gate (`hack/runtime-check.sh`) now exercises this path end to end: it takes a backup
+from a running release, starts the server with `--restore-backup --maintenance --execute "server
+shutdown"` against a fresh database path, asserts `Restoring database backup backup_id=...` and
+`Restored database backup`, and checks the process exits 0. That covers the flags, the repository
+layout and the exit/restart behaviour; your own drill still has to confirm the restored data.
 
 Find the StatefulSet name first — the commands below use `<fullname>` as `my-release-tuwunel`:
 
@@ -231,7 +292,11 @@ Find the StatefulSet name first — the commands below use `<fullname>` as `my-r
 $ kubectl get statefulset -l app.kubernetes.io/instance=my-release
 ```
 
-> **Danger:** Every step here takes the homeserver down. Step 2 overwrites the live database with the contents of the chosen backup; anything written since that backup is gone. Do this on purpose, and prefer a copy of the volume (a snapshot, or a clone PVC) before you start if the data has any value.
+> **Danger:** Every step here takes the homeserver down. Step 2 overwrites the live database with
+> the contents of the chosen backup; anything written since that backup is gone. Do this on purpose,
+> and prefer a copy of the volume (a snapshot, or a clone PVC) before you start if the data has any
+> value. A missed step 4 compounds it: the container exits after `--execute`, the StatefulSet
+> restarts it, and the restore runs again over the database you just restored.
 
 ```console
 # 1. stop the server
@@ -254,7 +319,7 @@ $ kubectl scale statefulset/my-release-tuwunel --replicas=1
 Step by step, with what to watch out for:
 
 1. **Scale to zero.** Clients get connection errors from here on. Note that this step only stops the current pod: the StatefulSet template hardcodes `replicas: 1`, so the next `helm upgrade` brings a pod back — with whatever args are in the release at that moment.
-2. **Start in restore mode.** `--set args=...` *replaces* the container's argument list wholesale; a leftover `args` in `values.yaml` will also come back the moment you drop the `--set`, so clean it out first. To restore something other than the newest backup, put the id after `--restore-backup` as its own list element (the documented flag form is `--restore-backup [<id>]`) using an id you saw under `<backup.path>/meta`. The pod runs with the normal probes; the startup probe's budget (`periodSeconds` 10 × `failureThreshold` 180 = 30 minutes) is documented for the one-time database migration, not for a restore.
+2. **Start in restore mode.** `--set args=...` *replaces* the container's argument list wholesale; a leftover `args` in `values.yaml` will also come back the moment you drop the `--set`, so clean it out first. To restore something other than the newest backup, put the id after `--restore-backup` as its own list element (the documented flag form is `--restore-backup [<id>]`) using an id you saw under `<backup.path>/meta`. There is no target-path flag: the restore writes into `database_path`, so a rehearsal has to run against a fresh database path, not the live `/data/db` — point `persistence.data.existingClaim` at a clone or use a scratch install first. The pod runs with the normal probes; the startup probe's budget (`periodSeconds` 10 × `failureThreshold` 180 = 30 minutes) is documented for the one-time database migration, not for a restore.
 3. **Watch the log.** `Restoring database backup backup_id=...` starts the work, `Restored database backup` ends it, and the container then exits because of `--execute`.
 4. **Return to normal.** Dropping the args and upgrading is what resets the pod template, and the statefulset scale restores the replica. Skipping this step is not cosmetic:
 

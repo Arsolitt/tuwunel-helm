@@ -1,0 +1,13 @@
+# Render-only: the restore recipe's arguments.
+#
+# `--restore-backup` makes tuwunel run the restore and exit, so the runtime job
+# would see the container stop instead of serve; the args still have to reach
+# the container and render as a list. `--execute "server shutdown"` is the
+# maintenance window the recipe uses, and it must survive as one argument.
+server_name: matrix.ci.example
+
+args:
+  - --restore-backup
+  - --maintenance
+  - --execute
+  - "server shutdown"

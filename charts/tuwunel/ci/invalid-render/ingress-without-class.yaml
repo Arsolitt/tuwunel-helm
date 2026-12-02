@@ -1,0 +1,13 @@
+# MUST fail the render: ingress.enabled requires an explicit class.
+#
+# `ingress.class` has no default the chart can invent - an absent class means
+# the cluster's default one, which the chart cannot name in the legacy
+# `kubernetes.io/ingress.class` annotation. The template refuses it and names
+# the value, which the schema job reads back from this line.
+#
+# expect-error: ingress.class
+server_name: matrix.ci.example
+
+ingress:
+  enabled: true
+  class: ""

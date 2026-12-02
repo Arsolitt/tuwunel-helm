@@ -1,31 +1,39 @@
 # Single pipeline for the chart: quality gate on every change, release on a tag.
 #
-# Job ids are the status-check contexts (`lint`, `schema`, `runtime`,
-# `release-tag`, `release`); the first three are meant to be required on pull
-# requests. There is deliberately no `paths:` filter on `pull_request` - a job
-# skipped by a path filter never reports a status, so requiring it would block
-# every merge that does not touch those paths.
+# Job ids are the status-check contexts (`lint`, `lint-helm3`, `schema`,
+# `runtime`, `release-tag`, `release`); the first four are meant to be required
+# on pull requests. There is deliberately no `paths:` filter on `pull_request` -
+# a job skipped by a path filter never reports a status, so requiring it would
+# block every merge that does not touch those paths.
 #
-#   lint         renders the chart defaults and every ci/*-values.yaml fixture and
-#                validates each render against the Kubernetes schemas, plus the
-#                Gateway API kinds the chart can render (kubeconform ships none
-#                of that group's schemas; they come from a pinned catalog commit).
+#   lint         renders the chart defaults and every ci/*-values.yaml scenario
+#                plus every ci/render-only/*.yaml fixture, and validates each
+#                render against the Kubernetes schemas, plus the Gateway API
+#                kinds the chart can render (kubeconform ships none of that
+#                group's schemas; they come from a pinned catalog commit). It
+#                also gates documentation links/anchors/values snippets and
+#                asserts the packaged chart ships LICENSE and icon.svg.
+#   lint-helm3   repeats the lint, scenario-render and invalid-fixture loops on
+#                Helm 3.22.1, the oldest supported minor line. The job id is a
+#                status context; the runtime and kubeconform gates stay on Helm
+#                4 (the release job packages with the pinned Helm 4).
 #   schema       proves ci/invalid/*.yaml is refused by values.schema.json and
 #                ci/invalid-render/*.yaml is refused by the template that owns
 #                the cross-value rule, so neither guardrail can be dropped
 #                silently.
-#   runtime      starts the real image on every fixture (see hack/runtime-check.sh).
+#   runtime      starts the real image on every ci/*-values.yaml scenario (see
+#                hack/runtime-check.sh); ci/render-only/ is rendered only.
 #
-# Those three run on pull requests, on pushes to main and on release tags: a tag
+# Those four run on pull requests, on pushes to main and on release tags: a tag
 # is released by the same gates the branch is held to.
 #
 #   release-tag  runs on a `v<version>` tag: the version is either
 #                `<major>.<minor>.<patch>` (the stable track) or
 #                `<major>.<minor>.<patch>-rc.<n>` (the release candidate track),
 #                the CHANGELOG.md section the release body comes from has to
-#                exist, and the tagged commit has to be on main. The three gates
+#                exist, and the tagged commit has to be on main. The four gates
 #                above depend on it (`needs`), so it fails in seconds and their
-#                ~25-minute runtime never starts; on pull requests and main
+#                ~40-minute runtime never starts; on pull requests and main
 #                pushes it is skipped and the gates run.
 #   release      runs on a tag, after those gates: the chart is packaged with the
 #                tag's version stamped into it (`helm package --version`), the
@@ -63,6 +71,10 @@ concurrency:
 env:
   # One pin per tool, no `@latest` anywhere; Dependabot bumps the actions below.
   HELM_VERSION: 4.3.0
+  # Oldest supported Helm line, exercised by the `lint-helm3` job. The chart
+  # supports Helm 3.22.1 and newer; the runtime and kubeconform gates stay on
+  # the pinned Helm 4.
+  HELM3_VERSION: 3.22.1
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   # JSON schemas for the Gateway API kinds the chart can render. kubeconform has
@@ -113,6 +125,34 @@ jobs:
           helm version --short
           kubeconform -v
 
+      # Documentation rot is invisible to every manifest gate: a relative link
+      # to a renamed page, an anchor on a renamed heading, and a values example
+      # the schema/templates no longer accept all render as text. The script
+      # renders every `server_name:` YAML snippet through the chart, so a stale
+      # example fails here. External http(s) links are skipped on purpose.
+      - name: Documentation links, anchors and values snippets
+        run: python3 hack/docs-check.py
+
+      # An empty glob is a check that validates nothing. The scenario and
+      # render-only inventories are asserted once here; every loop below also
+      # uses nullglob so a missing category can never be read as a literal
+      # filename.
+      - name: Fixture inventory
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          if [ "${#scenarios[@]}" -eq 0 ]; then
+            echo "::error::no scenarios under $CHART_DIR/ci/ - this job would validate nothing"
+            exit 1
+          fi
+          if [ "${#render_only[@]}" -eq 0 ]; then
+            echo "::error::no fixtures under $CHART_DIR/ci/render-only/ - this job would validate nothing"
+            exit 1
+          fi
+          echo "::notice::${#scenarios[@]} scenario(s) and ${#render_only[@]} render-only fixture(s)"
+
       # kubeconform carries no schema for gateway.networking.k8s.io and -strict
       # turns a missing schema into a failure, so the kinds this chart can render
       # are fetched from a pinned CRDs-catalog commit and checksum-verified.
@@ -162,10 +202,11 @@ jobs:
       - name: helm lint
         run: |
           set -euo pipefail
+          shopt -s nullglob
           # server_name is required, so every render of the chart defaults
           # carries an explicit test value; the fixtures below set their own.
           helm lint --strict "$CHART_DIR" --set server_name=matrix.ci.example
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             echo "::group::helm lint --strict -f $values"
             helm lint --strict "$CHART_DIR" -f "$values"
             echo "::endgroup::"
@@ -174,6 +215,7 @@ jobs:
       - name: Render and check against Kubernetes schemas
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-manifests.yaml"
           validate() {
             local label="$1"
@@ -213,7 +255,7 @@ jobs:
           # validating only the fixtures would leave the published
           # configuration unchecked.
           validate "default values" --set server_name=matrix.ci.example
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             validate "$(basename "$values")" -f "$values"
           done
 
@@ -254,6 +296,7 @@ jobs:
       - name: Rendered host lists carry no empty entries
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-hosts.yaml"
           check() {
             local label="$1"
@@ -296,7 +339,7 @@ jobs:
           PY
           }
           check "default values" --set server_name=matrix.ci.example
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             check "$(basename "$values")" -f "$values"
           done
           echo "no empty hosts in any render"
@@ -558,6 +601,7 @@ jobs:
       - name: Selectors are immutable and select their own pods
         run: |
           set -euo pipefail
+          shopt -s nullglob
           manifest="${RUNNER_TEMP}/tuwunel-selectors.yaml"
           check() {
             local label="$1"
@@ -566,9 +610,143 @@ jobs:
             python3 hack/selector-check.py "$manifest" "$label"
           }
           check "default values" --set server_name=matrix.ci.example
-          for values in "$CHART_DIR"/ci/*-values.yaml; do
+          for values in "$CHART_DIR"/ci/*-values.yaml "$CHART_DIR"/ci/render-only/*.yaml; do
             check "$(basename "$values")" -f "$values"
           done
+
+      # The manifest gates check the tree; this checks what a consumer actually
+      # installs. The chart ships its own LICENSE and icon, and neither is
+      # visible to a render, so the tarball is read back member by member.
+      - name: Packaged chart ships the license and icon
+        run: |
+          set -euo pipefail
+          chart_name=$(awk '/^name:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          version=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml" | tr -d '"')
+          rm -rf "$RUNNER_TEMP/chart-package"
+          mkdir -p "$RUNNER_TEMP/chart-package"
+          helm package "$CHART_DIR" --destination "$RUNNER_TEMP/chart-package" > /dev/null
+          package="$RUNNER_TEMP/chart-package/${chart_name}-${version}.tgz"
+          if [ ! -f "$package" ]; then
+            echo "::error::helm package produced no ${chart_name}-${version}.tgz"
+            exit 1
+          fi
+          members=$(tar -tzf "$package")
+          for path in "${chart_name}/LICENSE" "${chart_name}/icon.svg"; do
+            if ! grep -qxF "$path" <<<"$members"; then
+              echo "::error::the packaged chart is missing ${path}"
+              exit 1
+            fi
+          done
+          if ! tar -xzOf "$package" "${chart_name}/Chart.yaml" | grep -qE '^icon: [^"[:space:]]'; then
+            echo "::error::the packaged Chart.yaml has an empty icon: field"
+            exit 1
+          fi
+          echo "packaged chart carries LICENSE, icon.svg and a non-empty icon field"
+
+      - name: Summarize the lint gate
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          invalid=("$CHART_DIR"/ci/invalid/*.yaml)
+          invalid_render=("$CHART_DIR"/ci/invalid-render/*.yaml)
+          {
+            echo "### Lint gate"
+            echo ""
+            echo "- scenario fixtures: ${#scenarios[@]} (rendered and schema-validated)"
+            echo "- render-only fixtures: ${#render_only[@]} (rendered and schema-validated, never started)"
+            echo "- invalid fixtures: ${#invalid[@]} (must be refused by values.schema.json)"
+            echo "- invalid-render fixtures: ${#invalid_render[@]} (must be refused by a template)"
+            echo "- Helm 3.22.1 compatibility is the \`lint-helm3\` job"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Helm 3 is still a supported install path, and its renderer is not Helm 4:
+  # whitespace and a few template functions differ, and a chart that only lints
+  # on 4 can ship a 3-incompatible release. The job repeats the render/invalid
+  # loops on the oldest supported line; it deliberately does not repeat
+  # kubeconform or the runtime gate (those run on the pinned Helm 4).
+  lint-helm3:
+    name: Helm 3 compatibility
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Helm 3
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM3_VERSION }}
+
+      - name: helm lint on Helm 3
+        run: |
+          set -euo pipefail
+          helm version --short
+          helm lint --strict "$CHART_DIR" --set server_name=matrix.ci.example
+
+      - name: Every scenario and render-only fixture renders on Helm 3
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scenarios=("$CHART_DIR"/ci/*-values.yaml)
+          render_only=("$CHART_DIR"/ci/render-only/*.yaml)
+          if [ "${#scenarios[@]}" -eq 0 ] || [ "${#render_only[@]}" -eq 0 ]; then
+            echo "::error::no scenario or render-only fixtures - this check would render nothing"
+            exit 1
+          fi
+          for values in "${scenarios[@]}" "${render_only[@]}"; do
+            helm template ci "$CHART_DIR" -f "$values" > /dev/null
+            echo "rendered on Helm 3: $values"
+          done
+
+      # The two guardrails are Helm-version-independent behaviour: the schema
+      # refuses the invalid fixtures and the templates refuse the cross-value
+      # ones with a message naming the value. Both are asserted here so a Helm
+      # 3 user gets the same refusals, not a render that only Helm 4 rejects.
+      - name: Helm 3 refuses every invalid fixture at the right layer
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          invalid=("$CHART_DIR"/ci/invalid/*.yaml)
+          invalid_render=("$CHART_DIR"/ci/invalid-render/*.yaml)
+          if [ "${#invalid[@]}" -eq 0 ] || [ "${#invalid_render[@]}" -eq 0 ]; then
+            echo "::error::no invalid or invalid-render fixtures - this check would validate nothing"
+            exit 1
+          fi
+          status=0
+          for values in "${invalid[@]}"; do
+            if out=$(helm template ci "$CHART_DIR" -f "$values" 2>&1); then
+              echo "::error file=$values::$values was accepted on Helm 3, but values.schema.json has to refuse it"
+              status=1
+            elif ! grep -qi schema <<<"$out"; then
+              echo "::error file=$values::$values was refused on Helm 3 for a non-schema reason:"
+              echo "$out"
+              status=1
+            fi
+          done
+          for values in "${invalid_render[@]}"; do
+            expected=$(sed -n 's/^# expect-error: //p' "$values")
+            if [ -z "$expected" ]; then
+              echo "::error file=$values::$values has no '# expect-error:' line"
+              status=1
+              continue
+            fi
+            if out=$(helm template ci "$CHART_DIR" -f "$values" 2>&1); then
+              echo "::error file=$values::$values rendered on Helm 3, but a template has to refuse it ($expected)"
+              status=1
+            elif grep -qi schema <<<"$out"; then
+              echo "::error file=$values::$values was refused by the schema on Helm 3, not the owning template ($expected)"
+              status=1
+            elif ! grep -qF "$expected" <<<"$out"; then
+              echo "::error file=$values::$values was refused on Helm 3 without naming '$expected':"
+              echo "$out"
+              status=1
+            fi
+          done
+          exit $status
 
   schema:
     name: Value schema guardrails
@@ -681,7 +859,7 @@ jobs:
     needs: [release-tag]
     if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -736,7 +914,7 @@ jobs:
   release:
     name: Release chart
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [release-tag, lint, schema, runtime]
+    needs: [release-tag, lint, lint-helm3, schema, runtime]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

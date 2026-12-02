@@ -6,6 +6,7 @@
 
 - [The data volume](#the-data-volume)
 - [PVC options](#pvc-options)
+- [Claim lifecycle and retention](#claim-lifecycle-and-retention)
 - [Bringing your own volume](#bringing-your-own-volume)
 - [Local media](#local-media)
 - [S3-compatible media storage](#s3-compatible-media-storage)
@@ -46,17 +47,46 @@ Four things follow from that layout:
 | Media has no configured provider by default | Uploads land under `<database_path>/media`, i.e. `/data/db/media` — on the same volume as the database |
 | The container runs with `readOnlyRootFilesystem: true` | Only `/data`, `/tmp` and `/tmp/config` are writable; the latter two are `emptyDir`s recreated on every pod start, so nothing outside `/data` survives a restart |
 
-> **Warning:** a `database_path` that resolves outside the mounted volume is not caught at render
-> time. Setting `config.global.database_path: /var/lib/tuwunel` renders
-> `TUWUNEL_DATABASE_PATH=/var/lib/tuwunel` with no volume behind it; the read-only root filesystem
-> then leaves the server unable to create the directory, so the homeserver fails at startup with a
-> symptom that looks like a disk problem but is a config/mount mismatch. Unlike `port` and
-> `server_name`, the chart does not validate this key.
+> **Warning:** `database_path` has to sit inside a mount the pod actually receives. The render
+> refuses a path outside `/data` and outside every `extraVolumeMounts[].mountPath`:
+>
+> ```text
+> Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): config.global.database_path "/var/lib/tuwunel" must be under /data or under one of the extraVolumeMounts mount paths (/data); otherwise the database is not on a mounted volume and is lost with the container
+> ```
+>
+> The check is a path prefix: `database_path` may equal a mount path or be a child of it (`/data`
+> itself and `/data/db` both pass, as does `/var/lib/tuwunel/db` once an extra mount provides
+> `/var/lib/tuwunel`). It validates the **path**, not the volume behind it — the extra mount still
+> has to exist in `extraVolumeMounts`, match a volume, and be scheduled onto real storage. The
+> read-only root filesystem is what makes a missing mount fatal: the server cannot create the
+> directory and fails at startup with a symptom that looks like a disk problem but is a
+> config/mount mismatch. A valid relocation to an extra volume looks like this:
+>
+> ```yaml
+> extraVolumes:
+>   - name: database-volume
+>     persistentVolumeClaim:
+>       claimName: matrix-database
+> extraVolumeMounts:
+>   - name: database-volume
+>     mountPath: /var/lib/tuwunel
+> config:
+>   global:
+>     database_path: /var/lib/tuwunel/db
+> ```
+>
+> Media follows `database_path`, so it moves with the database — nothing is copied for you.
 
 The StatefulSet runs a single replica (`replicas` is hardcoded to `1`, not a value) with a RocksDB
 store on a `ReadWriteOnce` volume; scaling it up is not supported. Everything else the pod mounts —
 the rendered `config.toml` under `/tmp/config` and `/tmp` — is ephemeral (see
 [How the chart renders a running server](./internals.md)).
+
+> **Note:** the stable per-pod DNS name (`<pod>.<fullname>.<namespace>.svc`) exists only because the
+> Service is headless — the default `service.type: ClusterIP` with `service.clusterIP: None`. Moving
+> to `NodePort`/`LoadBalancer` (or giving the Service a VIP) requires deleting and recreating the
+> Service, and the new Service is no longer headless, so that name disappears. See
+> [Day-2 operations](./operations.md#applying-configuration-changes).
 
 List the claims the release owns:
 
@@ -73,6 +103,7 @@ $ kubectl get pvc -l app.kubernetes.io/instance=my-release
 | `persistence.data.storageClass` | `""` | Three-way switch, see below |
 | `persistence.data.accessMode` | `ReadWriteOnce` | The single entry in `spec.accessModes`, quoted. Validated against `ReadWriteOnce`, `ReadOnlyMany`, `ReadWriteMany`, `ReadWriteOncePod` |
 | `persistence.data.existingClaim` | `""` | When set, the claim template renders nothing and the pod is wired to this claim name |
+| `persistence.data.retain` | `true` | Renders `helm.sh/resource-policy: keep` on the data claim (unless `existingClaim` is set, in which case the chart renders no claim); see [Claim lifecycle and retention](#claim-lifecycle-and-retention) |
 | `pvcAnnotations` | `{}` | Rendered under `metadata.annotations` of **every** PVC the chart creates (data and backup) |
 
 `persistence` accepts no key other than `data` (the schema sets `additionalProperties: false`), and
@@ -123,6 +154,62 @@ tuwunel:
 
 See [Persistence Configuration](../charts/tuwunel/README.md#persistence-configuration) for the
 same table in the canonical value reference.
+
+## Claim lifecycle and retention
+
+The chart creates two claims, and both can outlive the release: `<fullname>-data` whenever
+`persistence.data.enabled` is true without an `existingClaim`, and `<fullname>-backup` whenever
+`backup.enabled` is true without an `existingClaim`. `persistence.data.retain` and `backup.retain`
+both default to **`true`**, which renders `helm.sh/resource-policy: keep` on the claim. Setting the
+annotation through `pvcAnnotations` to anything other than `keep` while `retain` is true fails the
+render instead of silently dropping the protection:
+
+```text
+Error: execution error at (tuwunel/templates/pvc-data.yaml:...): pvcAnnotations sets helm.sh/resource-policy to "delete" while persistence.data.retain is true; set persistence.data.retain=false or drop the annotation
+```
+
+Every chart-owned trigger, and what happens to the claim and its data:
+
+| Trigger | Claim object | Data |
+| --- | --- | --- |
+| `helm uninstall` with `retain: true` (default) | kept by Helm | still on the volume, but nothing mounts it; point a release at it with `existingClaim` to use it again |
+| `helm uninstall` with `retain: false` | deleted by Helm | the PersistentVolume's reclaim policy decides: `Delete` destroys it, `Retain` leaves the PV for manual reuse |
+| `persistence.data.enabled: false` | data claim no longer rendered; retained by default | the pod uses an `emptyDir` and the database/media are lost on the next pod start; the kept claim is orphaned until you mount it again |
+| `backup.enabled: false` | backup claim no longer rendered; retained by default | the mount disappears and the sidecar is gone; the kept repository is orphaned until you mount it again |
+| `persistence.data.existingClaim` / `backup.existingClaim` set | the chart stops rendering that claim; the old one is retained by default | the pod is wired to the named claim; the old claim's data is **not** moved or mounted |
+| `fullnameOverride` / `nameOverride` changes the release identity | the new name creates new claims; the old ones are retained by default | the new claims start empty, so the server looks freshly installed; the old data is on the orphaned claims, not copied |
+| Release recreated under a different name (`helm upgrade --install <new-name> ...`) | as above: new `<fullname>-data` / `-backup` | as above; the old release's claims stay behind |
+| Same triggers with `retain: false` | Helm deletes the claim it no longer renders | the PV reclaim policy decides, as in the uninstall row |
+
+Two different mechanisms are at work, and only one of them is the chart's:
+
+- **`helm.sh/resource-policy: keep` is a Helm instruction.** It stops Helm from deleting the PVC
+  object during an uninstall or an upgrade that drops it from the manifest. It does not pin the
+  PersistentVolume, prevent a manual `kubectl delete pvc`, or change what happens afterwards.
+- **The PersistentVolume's `persistentVolumeReclaimPolicy` is Kubernetes' instruction.** It acts only
+  when the PVC is actually deleted. With `Delete` (the common dynamic-provisioner default) the PV
+  and its data are destroyed with the claim; with `Retain` the PV survives in `Released` state and
+  has to be reclaimed by hand. Check it before relying on retention:
+
+  ```console
+  $ kubectl get pv $(kubectl get pvc my-release-tuwunel-data -o jsonpath='{.spec.volumeName}') \
+      -o jsonpath='{.spec.persistentVolumeReclaimPolicy}{"\n"}'
+  ```
+
+So `retain: true` protects you from `helm uninstall`, from disabling persistence, from switching to
+an `existingClaim`, and from a rename — but only by leaving the claim behind. It does not copy data
+to the new claim, and it does not survive someone deleting the claim on a `Delete`-policy volume.
+
+To recover data after a rename or a switch to `existingClaim`, point the release back at the old
+claim (`persistence.data.existingClaim: my-release-tuwunel-data`); that mounts it directly without
+Helm having to adopt an existing PVC. Reusing a retained claim keeps its data at
+`<claim-root>/data/db`, because the mount uses `subPath: data` (see
+[Bringing your own volume](#bringing-your-own-volume)).
+
+> **Warning:** retained claims are invisible to Helm afterwards. List them before assuming a failed
+> install left nothing behind, and delete the ones you no longer need deliberately —
+> `kubectl get pvc -l app.kubernetes.io/instance=<release>` still matches them. A leftover claim also
+> keeps consuming storage quota and can block a later install that wants the same name.
 
 ## Bringing your own volume
 
@@ -307,6 +394,28 @@ A mount `name` has to match either an `extraVolumes` entry or one of the chart's
 > remains, and the server keeps using it. Relocating the database directory is a `database_path`
 > question, not a mount question.
 
+The render refuses colliding mount paths before the API server sees them, because the last mount on
+a path silently wins and two mounts on one path produce an API error that names neither value:
+
+- `backup.path` may not be `/` (`would mount the container root`), and may not equal `/data`,
+  `/tmp` or `/tmp/config` (`collides with the chart-owned mount at that path`). It also may not
+  equal any `extraVolumeMounts[].mountPath`.
+- an `extraVolumeMounts[].mountPath` may not be one of those three chart-owned paths, may not equal
+  `backup.path`, and may not repeat another extra mount's path.
+
+```text
+Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config
+```
+
+The backup check runs only while `backup.enabled` is true, because that is the only time
+`backup.path` is mounted. The guard is an **exact-path** check: a nested path such as
+`/data/backups` passes the render, and the `backup` volume is then mounted over the data mount at
+that path — the claim named by `backup.existingClaim` (by default `<fullname>-backup`), not the data
+claim. It does not share the data volume's fate; the nesting is just confusing and easy to misread
+in `kubectl exec`/`du` output, which is why `/backups` remains the recommendation. The way to actually put the repository on the
+data claim is `backup.existingClaim: <fullname>-data` (or another claim shared with it); no guard
+prevents that, so check what the claim points at.
+
 See [Pod Configuration](../charts/tuwunel/README.md#pod-configuration) for the neighbouring pod
 values.
 
@@ -320,10 +429,12 @@ Three things consume space, and only the first two are on the data claim:
 | Uploaded media | `<pvc-root>/data/db/media` | only while no S3 provider takes new uploads |
 | Backup repository | its own claim at `backup.path` (default `/backups`) | only with `backup.enabled: true` — see [Backups and restore](./backups.md) |
 
-The chart gives you no usage signal: `size` is a PVC request, not a quota or a monitor. There is no
-metrics endpoint, `ServiceMonitor`, `PodMonitor` or PVC-usage surface anywhere in the chart, and no
-resize helper or `allowVolumeExpansion` guidance — growing a claim is your storage class's
-behaviour, and watching it is cluster-level tooling's job (see [Day-2 operations](./operations.md)).
+The chart gives you no volume-usage signal: `size` is a PVC request, not a quota or a monitor. The
+homeserver exports no metrics endpoint, and the optional `metrics.serviceMonitor` scrapes LiveKit's
+`/metrics` only — it needs `rtc.enabled` and the Prometheus Operator CRDs, and there is no
+`PodMonitor` or PVC-usage surface anywhere in the chart. There is no resize helper or
+`allowVolumeExpansion` guidance: growing a claim is your storage class's behaviour, and watching it
+is cluster-level tooling's job (see [Day-2 operations](./operations.md#storage-and-growth)).
 
 > **Warning:** `kubectl exec` into the server container cannot measure the volume. The image ships
 > no shell and no coreutils — `du` is not in it — so `kubectl exec … -- du -sh /data/db` fails with
@@ -366,3 +477,11 @@ Plan capacity before the volume is full: filling the data volume (RocksDB plus l
 silent until a write fails, and the chart raises nothing. With `replicas` fixed at one and the
 store on a `ReadWriteOnce` volume you cannot spread the load across pods, so capacity work means
 resizing the claim or moving to a fresh, larger install.
+
+Resize is one-way. A larger `persistence.data.size` (or `backup.size`) is patched onto the claim when
+the StorageClass allows expansion, but a smaller request is rejected by the API — the chart cannot
+shrink a claim and the render does not check it for you. `accessMode`, `storageClass` and
+`volumeMode` are immutable on an existing claim, and changing one fails the upgrade instead of
+recreating the claim. Those changes need a new claim and a copy of the data, with
+`persistence.data.retain` keeping the old one around until you have finished — see
+[Claim lifecycle and retention](#claim-lifecycle-and-retention).

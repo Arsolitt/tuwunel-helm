@@ -55,8 +55,9 @@ Breaking changes:
 - **Editing `config` or the env vars now rolls the pod** (a `checksum/config` annotation covers the
   rendered ConfigMap plus `env`/`envRaw`/`envFromSecret`), and `terminationGracePeriodSeconds`
   defaults to 1800 rather than the Kubernetes default of 30.
-- **RTC images moved to the current releases**: lk-jwt-service `0.7.0` (new `/get_token` contract,
-  mandatory `LIVEKIT_FULL_ACCESS_HOMESERVERS`) and LiveKit `v1.13.7`.
+- **RTC images moved to the current releases**: lk-jwt-service `0.10.0` (the `/get_token` contract,
+  mandatory `LIVEKIT_FULL_ACCESS_HOMESERVERS`, and the fix for GHSA-rq24-fh66-rq7x) and LiveKit
+  `v1.13.7`.
 
 Also new in this release: [online backups](#backups-and-recovery), [media storage providers
 (local and S3)](#media-storage-local-and-s3), [`ip_source`](#client-ip-behind-a-proxy),
@@ -123,19 +124,32 @@ The following tables list the configurable parameters of the tuwunel chart and t
 
 | Parameter                          | Description                                                                                 | Default                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `server_name`                      | Server name (your Matrix domain)                                                            | `yourdomain.com`                   |
+| `server_name`                      | Server name (your Matrix domain); required, the render refuses an empty value               | `""` (required)                    |
 | `includeServerName`                | Whether the host fields derived from `server_name` are rendered (Ingress, TLS, HTTPRoute)   | `true`                             |
 | `serverNameWellKnownOnly`          | Whether the `server_name` host serves only `/.well-known/matrix`                            | `false`                            |
 | `image.repository`                 | Image repository                                                                            | `ghcr.io/matrix-construct/tuwunel` |
-| `image.tag`                        | Image tag; needs v1.9.0 or newer for the chart's env and probe contract                      | `v2.1.0`                           |
+| `image.tag`                        | Image tag; needs v1.9.0 or newer for the chart's env and probe contract                     | `v2.1.0`                           |
+| `image.digest`                     | Optional `sha256:` digest; rendered as `repository@digest` and wins over `tag`              | unset                              |
 | `image.pullPolicy`                 | Image pull policy                                                                           | `IfNotPresent`                     |
 | `initContainer.image.repository`   | Init container image for envsubst                                                           | `dibi/envsubst`                    |
 | `initContainer.image.tag`          | Init container image tag                                                                    | `1`                                |
+| `initContainer.image.digest`       | Optional `sha256:` digest for the init image                                                | unset                              |
 | `initContainer.image.pullPolicy`   | Init container pull policy                                                                  | `IfNotPresent`                     |
 | `busybox.image.repository`         | Image for the backup cron sidecar and the `helm test` pod                                   | `busybox`                          |
 | `busybox.image.tag`                | busybox tag (has to stay multi-arch)                                                        | `1.37`                             |
+| `busybox.image.digest`             | Optional `sha256:` digest for the busybox image                                             | unset                              |
 | `busybox.image.pullPolicy`         | busybox pull policy                                                                         | `IfNotPresent`                     |
-| `imagePullSecrets`                 | Pull secrets for every pod the chart creates                                                | `[]`                               |
+| `imagePullSecrets`                 | Pull secrets for the StatefulSet, both RTC Deployments and the `helm test` pod              | `[]`                               |
+| `serviceAccount.create`            | Create the chart's ServiceAccount; the pods run as it                                       | `true`                             |
+| `serviceAccount.name`              | ServiceAccount name; empty uses `<fullname>` when `create` is true                          | `""`                               |
+| `serviceAccount.automountServiceAccountToken` | Mount an API token into the pods; the workloads do not call the API server                  | `false`                            |
+
+With `serviceAccount.create: true` the chart renders a ServiceAccount named
+`serviceAccount.name` (the release fullname when empty) and points the StatefulSet, both RTC
+Deployments and the `helm test` pod at it. With `create: false` a non-empty `name` attaches that
+existing account; an empty `name` renders no `serviceAccountName`, so the pods run as the
+namespace's default account. `automountServiceAccountToken` is set on the created ServiceAccount
+only, so it does not apply to an account you point at with `create: false`.
 
 `includeServerName: false` takes `server_name` out of the host fields the chart renders: the Ingress
 rule and its TLS host, and the `HTTPRoute` hostname. Set it to `false` when the apex is served
@@ -172,9 +186,11 @@ narrowing the only host served would leave the client API unroutable.
 `initContainer.image` at a multi-arch (or mirrored) equivalent or pin the pod to an amd64 node;
 the tuwunel image itself is multi-arch.
 
-Every image `tag` is required and non-empty - `image`, `initContainer.image`, `busybox.image` and,
-further down, `rtc.jwt.image` and `rtc.livekit.image`. The schema's `minLength` refuses an empty one
-at `helm lint`/`helm template` time, where it used to render `<repository>:` and fail in the kubelet
+Every image `tag` is required and non-empty unless the block sets a `digest` instead - `image`,
+`initContainer.image`, `busybox.image` and, further down, `rtc.jwt.image` and `rtc.livekit.image`.
+A set digest has to be a full `sha256:<64 hex>` value, renders as `repository@digest` and wins over
+the tag; the schema rejects a malformed one. The tag's `minLength` still refuses an empty tag at
+`helm lint`/`helm template` time, where it used to render `<repository>:` and fail in the kubelet
 as `InvalidImageName`.
 
 ### Environment Variables
@@ -284,22 +300,25 @@ value as `TUWUNEL_ADDRESS`.
 | ---------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------- |
 | `service.annotations`              | Annotations for Service resource                                                            | `{}`                               |
 | `service.type`                     | Type of service: `ClusterIP`, `NodePort` or `LoadBalancer` (`ExternalName` unsupported)     | `ClusterIP`                        |
-| `service.clusterIP`                | `None` makes it headless (what the StatefulSet needs); rendered for `ClusterIP` only        | `None`                             |
+| `service.clusterIP`                | `None` makes it headless; rendered on `ClusterIP`, or on `NodePort`/`LoadBalancer` only when it names an explicit address | `None`                             |
 | `service.port`                     | Port to expose service; the chart's single port knob                                        | `8080`                             |
 | `service.externalIPs`              | External IPs for service                                                                    | `[]`                               |
-| `service.loadBalancerIP`           | Load balancer IP; rendered when `type` is `LoadBalancer`                                    | `""`                               |
+| `service.loadBalancerIP`           | Deprecated upstream; load balancer IP, rendered when `type` is `LoadBalancer`               | `""`                               |
 | `service.loadBalancerSourceRanges` | List of IP CIDRs allowed to access the load balancer; `LoadBalancer` only                   | `[]`                               |
+| `service.loadBalancerClass`        | LoadBalancer implementation (Kubernetes 1.24+); `LoadBalancer` only, empty uses the cluster default | `""`                               |
 
 `service.type` accepts `ClusterIP`, `NodePort` and `LoadBalancer`. `ExternalName` is not one of
 them: the chart renders no `externalName`, so a Service of that type could never be valid.
 
 The default `service.clusterIP: "None"` makes the Service headless. That is what the StatefulSet
 needs - the Service governs it and provides the pod's stable DNS name - and an explicit address
-works as well. `clusterIP` is rendered for a `ClusterIP` Service only: the API server rejects
-`None` on `NodePort` and `LoadBalancer`, so those types get the field only when it names an
-address. Leave it at `None` (or empty) there and the cluster allocates the VIP; set an address to
-pin it. `loadBalancerIP` and `loadBalancerSourceRanges` are rendered for a `LoadBalancer` only,
-`externalIPs` for every type.
+works as well. `clusterIP` is rendered on a `ClusterIP` Service, and on `NodePort` or
+`LoadBalancer` only when it names an explicit address: the API server rejects `None` on those
+types, so they omit the field whenever it is `None` or empty and the cluster allocates the VIP;
+set an address to pin it. `loadBalancerIP`, `loadBalancerClass` and `loadBalancerSourceRanges` are
+rendered for a `LoadBalancer` only, `externalIPs` for every type. `loadBalancerIP` is deprecated
+upstream and ignored when `loadBalancerClass` names a non-default provider; prefer
+`loadBalancerClass` on new installs.
 
 `service.port` is rendered into the Service, the Ingress backends, the container port and
 `TUWUNEL_PORT`. Setting `config.global.port` to a different number fails the render instead of
@@ -454,7 +473,16 @@ homeserver and RTC `HTTPRoute`s are unaffected.
 | `persistence.data.existingClaim`   | Use an existing PVC to persist data                   | `""`             |
 | `persistence.data.storageClass`    | Storage class for the data claim                      | `""`             |
 | `persistence.data.accessMode`      | PVC access mode                                       | `ReadWriteOnce`  |
+| `persistence.data.retain`          | Keep the claim Helm creates (`helm.sh/resource-policy: keep`); the volume survives uninstall | `true`           |
 | `pvcAnnotations`                   | Annotations added to every PVC the chart creates       | `{}`             |
+
+`retain` keeps the claim Helm creates: `persistence.data.retain: true` and `backup.retain: true`
+render `helm.sh/resource-policy: keep`, so `helm uninstall` leaves the volume - and the database or
+backups on it - behind. The mounted claim changes identity, and the data looks lost, when the block
+is disabled, an `existingClaim` is set, or the release is renamed through
+`fullnameOverride`/`nameOverride`; the kept claim is what still holds the old data. Setting
+`helm.sh/resource-policy` to anything but `keep` through `pvcAnnotations` while `retain` is true
+fails the render.
 
 `storageClass` (here and in `backup`, below) is a three-way switch:
 
@@ -497,10 +525,11 @@ What `backup.enabled: true` renders:
 | ---------------------------- | -------------------------------------------------------------------- | ---------------------- |
 | `backup.enabled`             | Create the backup volume and render the backup configuration keys     | `false`                |
 | `backup.existingClaim`       | Use an existing claim instead of creating `<fullname>-backup`         | `""`                   |
+| `backup.retain`              | Keep the backup claim (`helm.sh/resource-policy: keep`); the backups survive uninstall | `true`                 |
 | `backup.storageClass`        | Storage class for the backup claim (same three-way rule as above)     | `""`                   |
 | `backup.accessMode`          | Backup PVC access mode                                               | `ReadWriteOnce`        |
 | `backup.size`                | Backup PVC size                                                      | `5Gi`                  |
-| `backup.path`                | Mount path and `database_backup_path`; keep it off the data volume    | `/backups`             |
+| `backup.path`                | Mount path and `database_backup_path`; must not be `/`, `/data`, `/tmp` or `/tmp/config` | `/backups`             |
 | `backup.keep`                | `database_backups_to_keep`; older backups are pruned after a new one  | `7`                    |
 | `backup.scheduled`           | Add the SIGUSR2 cron sidecar and crontab ConfigMap; needs `enabled`   | `false`                |
 | `backup.schedule`            | Five-field cron expression for the sidecar                           | `0 3 * * *`            |
@@ -522,8 +551,14 @@ evidence is on the server side: its `Created database backup` log line and the e
 `kubectl logs <pod> -c backup` looks the same whether or not the job ran - an empty sidecar log is
 not a missing backup.
 
-Keep `backup.path` outside the data volume - a backup that shares a volume with the database does
-not survive losing it.
+`backup.path` is a mount path, so the chart checks it against its own mounts: it may not be `/`,
+and it may not equal `/data`, `/tmp` or `/tmp/config` - the last mount wins, so a collision would
+hide the chart's volume or the container's writable scratch space. It is only mounted when
+`backup.enabled` is true, so the check only applies then. `extraVolumeMounts` may not collide
+with those chart-owned paths, with `backup.path` or with each other, and
+`config.global.database_path` has to stay under `/data` or under one of the extra mounts; all three
+rules fail the render with the offending path named. Keep `backup.path` on its own volume - a
+backup that shares a volume with the database does not survive losing it.
 
 The managed backup covers the database only: it does not include `media/` or any configured storage
 provider, so back those up separately (a second volume, `restic`, or the provider's own bucket
@@ -738,6 +773,47 @@ removes the failure mode on large machines.
 The pod template always carries a `checksum/config` annotation over the rendered configuration and
 the environment, so a values edit rolls the pod.
 
+### Pod Disruption and Network Policy
+
+| Parameter                          | Description                                                          | Default |
+| ---------------------------------- | -------------------------------------------------------------------- | ------- |
+| `podDisruptionBudget.enabled`      | Render a PodDisruptionBudget for the homeserver pod                  | `false` |
+| `podDisruptionBudget.minAvailable` | Pods that must stay available (integer or percentage); set it or `maxUnavailable` | `1` |
+| `podDisruptionBudget.maxUnavailable` | Pods that may be unavailable (integer or percentage); set it or `minAvailable` | `""` |
+| `networkPolicy.enabled`            | Render a NetworkPolicy selecting every pod of the release            | `false` |
+| `networkPolicy.ingress`            | Additional ingress rules, passed through with `toYaml`               | `[]`    |
+| `networkPolicy.egress`             | Additional egress rules, passed through with `toYaml`                | `[]`    |
+
+The StatefulSet runs a single replica, so `minAvailable: 1` (or `maxUnavailable: 0`) cannot be
+satisfied while a node drains and blocks the eviction. To allow the drain, set
+`podDisruptionBudget.maxUnavailable: 1` and clear `podDisruptionBudget.minAvailable` (its default is
+`1`) by setting it to `""`; leave the budget disabled to take no position. The render refuses both
+bounds set together and both empty, so always clear the bound you are not using - `minAvailable: ""`
+when choosing `maxUnavailable`, and the reverse. The budget selects the homeserver pod only, not the
+RTC Deployments or the `helm test` pod.
+
+`networkPolicy.enabled` renders one policy selecting every pod of the release - the selector is
+name and instance labels with no component, so the homeserver, both RTC pods and the test pod are
+covered. The rendered baseline allows ingress from the release's own pods and egress to
+`kube-system` DNS (UDP and TCP 53) plus the release's own pods; add `networkPolicy.ingress` and
+`networkPolicy.egress` for anything else the pods need (an ingress controller, federation peers, an
+S3 endpoint). A CNI does not apply a NetworkPolicy to `hostNetwork` pods, so the render refuses
+`networkPolicy.enabled` with `rtc.livekit.networkMode: hostNetwork` instead of shipping a policy
+that looks effective while host traffic stays open; use `pod` mode or leave the policy off.
+
+### Metrics
+
+| Parameter                              | Description                                                          | Default |
+| -------------------------------------- | -------------------------------------------------------------------- | ------- |
+| `metrics.serviceMonitor.enabled`       | Render a ServiceMonitor for the LiveKit Service                      | `false` |
+| `metrics.serviceMonitor.interval`      | Scrape interval                                                      | `30s`   |
+| `metrics.serviceMonitor.scrapeTimeout` | Per-scrape timeout                                                   | `10s`   |
+| `metrics.serviceMonitor.labels`        | Extra labels for the ServiceMonitor (the Prometheus selector)        | `{}`    |
+
+`metrics.serviceMonitor` needs the `monitoring.coreos.com` CRDs in the cluster and
+`rtc.enabled: true`: the ServiceMonitor scrapes `/metrics` on the LiveKit Service's `http` port,
+and a render without the RTC Service fails with a message naming both.
+
 ### Resource Configuration
 
 | Parameter              | Description                   | Default         |
@@ -842,7 +918,7 @@ working:
 
 - JWT service (`rtc.jwt.env`), not rendered with `rtc.native.enabled`: `LIVEKIT_URL` =
   `wss://<rtc.domain>`, `LIVEKIT_FULL_ACCESS_HOMESERVERS` = `server_name` (mandatory in
-  lk-jwt-service 0.7.0, which used to default it to `*`), `LIVEKIT_JWT_BIND` = `:8080`.
+  lk-jwt-service 0.10.0, which used to default it to `*`), `LIVEKIT_JWT_BIND` = `:8080`.
 - LiveKit config (`rtc.livekit.config`): `keys` = `{"${LIVEKIT_KEY}": "${LIVEKIT_SECRET}"}`,
   `room.auto_create: false`, `webhook.api_key: "${LIVEKIT_KEY}"`, and - without native minting -
   `webhook.urls: ["http://<fullname>-jwt:8080/sfu_webhook"]`. That is the pairing lk-jwt-service
@@ -904,16 +980,16 @@ Client support decides whether this works for you:
 | Element Call 0.28.1 / 0.28.2, Element X 26.11 | Use the compatibility `rtc_transports` entry the chart injects (`type = "livekit"`, the same `wss://` URL) |
 | Element Call ≤ 0.28.0, Element X < 26.11, experimental Element X iOS calls | Cannot use it - they need `lk-jwt-service` |
 
-The chart's `lk-jwt-service` pin is 0.7.0, which cannot run beside native minting (the two
-disagree about room naming): running both needs lk-jwt-service 0.10.0 or newer, and even then
-callers on older clients get no media from native callers. Leaving `rtc.native.enabled: false`
-keeps the previous render.
+The chart's `lk-jwt-service` pin is `0.10.0`, which carries the fix for GHSA-rq24-fh66-rq7x (the
+advisory that affected the earlier pin) and the two later membership fixes. It can run beside native
+minting; even so, callers on older clients get no media from native callers, because the two
+disagree about room naming. Leaving `rtc.native.enabled: false` keeps the previous render.
 
 ### RTC ingress
 
 With `rtc.ingress.enabled: true`, the host `rtc.domain` routes to the JWT service for
 `/get_token`, `/sfu/get`, `/healthz`, `/delegate_delayed_leave` and `/sfu_webhook`, and everything
-else to LiveKit. `/get_token` is the lk-jwt-service 0.7.0 entry point; `/sfu/get` is the older
+else to LiveKit. `/get_token` is the lk-jwt-service entry point; `/sfu/get` is the older
 one and is kept for clients that still call it. With `rtc.native.enabled` there is no JWT service
 at all, so the whole host routes to LiveKit and the token endpoint and webhook live on the
 homeserver under `/_tuwunel`. The annotations set on the ingress are the
@@ -945,6 +1021,11 @@ address) or from `config.rtc.node_ip` with `use_external_ip: false`; `external_i
 the host's private/bridge interfaces from the candidates when clients are offered unreachable
 `docker0` addresses.
 
+`hostNetwork: true` is a host namespace, so a namespace that enforces the `baseline` or
+`restricted` Pod Security level refuses the pod; use `pod` mode there, or a namespace whose level
+is `privileged`. Pod Security applies to the pod, not to a single container, so there is no
+security-context override that lifts it.
+
 **`pod`** - media goes through the Service in `rtc.livekit.service` (`ClusterIP`, `NodePort` or
 `LoadBalancer`). A Kubernetes Service forwards one port per entry, never a range, so the media port
 has to collapse into a single multiplexed UDP port:
@@ -966,6 +1047,15 @@ TURN: pass an external TURN server through to clients with `rtc.livekit.config.r
 `rtc.livekit.config.turn.*` - the latter needs its own UDP ports reachable from the internet
 (`udp_port`, `relay_range_start`/`relay_range_end`).
 
+LiveKit runs unprivileged by default: `rtc.livekit.podSecurityContext` makes the pod non-root
+(uid and gid 1000) with the `RuntimeDefault` seccomp profile, and `rtc.livekit.securityContext`
+makes the container root filesystem read-only, forbids privilege escalation and drops every
+capability. Override either object only when LiveKit's own TURN has to bind a privileged port -
+53 is the common one, while 3478 and 5349 need no capability - which means adding
+`NET_BIND_SERVICE` back to the container's capabilities and running under a Pod Security level
+that admits it (`baseline` does, `restricted` does not). The schema accepts extra fields in both
+objects.
+
 ### RTC Configuration Parameters
 
 | Parameter                              | Description                                           | Default                    |
@@ -975,7 +1065,9 @@ TURN: pass an external TURN server through to clients with `rtc.livekit.config.r
 | `rtc.native.enabled`                   | Let tuwunel mint LiveKit tokens itself (MSC4195) instead of deploying `lk-jwt-service`; needs `rtc.enabled` | `false` |
 | `rtc.native.envFromSecret`             | Secret env for `[global.livekit]`; defaults to `rtc.livekit.envFromSecret`; needs `LIVEKIT_KEY` and `LIVEKIT_SECRET` | `{}` |
 | `rtc.jwt.image.repository`             | JWT service image                                     | `ghcr.io/element-hq/lk-jwt-service` |
-| `rtc.jwt.image.tag`                    | JWT service image tag                                 | `0.7.0`                    |
+| `rtc.jwt.image.tag`                    | JWT service image tag; `0.10.0` carries the GHSA-rq24-fh66-rq7x fix | `0.10.0`                   |
+| `rtc.jwt.image.digest`                 | Optional `sha256:` digest; wins over the tag          | unset                      |
+| `rtc.jwt.image.pullPolicy`             | JWT service image pull policy                         | `IfNotPresent`             |
 | `rtc.jwt.resources`                    | JWT service resources                                 | 50m-200m/128Mi-256Mi       |
 | `rtc.jwt.env`                          | JWT service environment variables (defaults derived)  | `{}`                       |
 | `rtc.jwt.envRaw`                       | Raw environment variable sections                     | `[]`                       |
@@ -986,7 +1078,11 @@ TURN: pass an external TURN server through to clients with `rtc.livekit.config.r
 | `rtc.jwt.affinity`                     | Affinity for the JWT pod                              | `{}`                       |
 | `rtc.livekit.image.repository`         | LiveKit server image                                  | `livekit/livekit-server`   |
 | `rtc.livekit.image.tag`                | LiveKit server image tag                              | `v1.13.7`                  |
+| `rtc.livekit.image.digest`             | Optional `sha256:` digest; wins over the tag          | unset                      |
+| `rtc.livekit.image.pullPolicy`         | LiveKit image pull policy                             | `IfNotPresent`             |
 | `rtc.livekit.resources`                | LiveKit server resources                              | 50m-1/128Mi-1Gi            |
+| `rtc.livekit.podSecurityContext`       | Pod security context; default `runAsNonRoot`, uid/gid 1000, `RuntimeDefault` seccomp | non-root + seccomp         |
+| `rtc.livekit.securityContext`          | Container security context; default read-only root, no escalation, capabilities dropped | read-only root, drop ALL   |
 | `rtc.livekit.networkMode`              | `hostNetwork` or `pod`                                | `hostNetwork`              |
 | `rtc.livekit.gateway.udpRoute`         | `UDPRoute` for `config.rtc.udp_port`                  | `false`                    |
 | `rtc.livekit.gateway.tcpRoute`         | `TCPRoute` for `config.rtc.tcp_port`                  | `false`                    |
@@ -1004,6 +1100,7 @@ TURN: pass an external TURN server through to clients with `rtc.livekit.config.r
 | `rtc.livekit.service.externalTrafficPolicy` | `Cluster` or `Local`; `Local` is what a LoadBalancer should use | `Cluster`    |
 | `rtc.livekit.service.loadBalancerIP`   | Load balancer IP for the LiveKit Service              | `""`                       |
 | `rtc.livekit.service.loadBalancerSourceRanges` | Allowed CIDRs for the LiveKit Service         | `[]`                       |
+| `rtc.livekit.service.loadBalancerClass` | LoadBalancer implementation for the LiveKit Service; `LoadBalancer` only | `""`                       |
 | `rtc.livekit.config.port`              | HTTP API port; a port number, digits only             | `7880`                     |
 | `rtc.livekit.config.rtc.tcp_port`      | RTC TCP port                                          | `7881`                     |
 | `rtc.livekit.config.rtc.port_range_start` | UDP port range start (hostNetwork)                 | `50100`                    |
@@ -1180,7 +1277,7 @@ config:
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](../../LICENSE) file for details.
+This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
 
 ## Credits
 

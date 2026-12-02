@@ -1,0 +1,13 @@
+# Scenario: the Service is published as a NodePort.
+#
+# A NodePort is a real, applyable exposure; it must not be in render-only/. The
+# data volume is an emptyDir so the kind job needs no StorageClass and the
+# runtime job needs no claim.
+server_name: matrix.ci.example
+
+service:
+  type: NodePort
+
+persistence:
+  data:
+    enabled: false
