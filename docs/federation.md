@@ -65,7 +65,10 @@ The host fields are not the identity verbatim: `server_name` may carry a Matrix 
 `HTTPRoute` hostname while `TUWUNEL_SERVER_NAME` and `config.toml` keep the configured value. The same
 helper validates every host it renders — lowercase RFC 1123 name, no scheme, no IP literal, no
 trailing dot — and quotes it; a wildcard is accepted only in `ingress.extraHosts`/`gateway.hostnames`,
-never in `server_name`, the delegated domain or `rtc.domain`. See [Exposing the homeserver with
+never in `server_name`, the delegated domain or `rtc.domain`. The qualifier is *renders*: with
+`includeServerName: false` the apex host is dropped from every host field, so `server_name` is not
+validated as one — a legal Matrix name that is not a DNS hostname, such as an IPv6 literal, is
+accepted and reaches only `TUWUNEL_SERVER_NAME` and `config.toml`. See [Exposing the homeserver with
 Ingress](./ingress.md#what-the-chart-renders) for the exact failures.
 
 Without delegation the server name *is* the host clients and remote servers reach. With delegation, the server name stays the identity and the traffic moves to another host — the next two sections.
@@ -202,7 +205,9 @@ Without `well_known.server`, the same Ingress renders one host and one catch-all
 collapses it: the narrowed apex rule is not rendered, the single host keeps the catch-all rule with
 `ingress.path`, and it appears once in `tls.hosts` (the list is deduplicated). The effective result is
 the same as with `well_known.server` unset; `serverNameWellKnownOnly: true` is refused in that
-configuration.
+configuration. The Gateway API render applies the same rule when the apex is rendered: it refuses
+the flag with a self-delegation whose normalised host equals `server_name`, because the catch-all
+route would keep serving `/_matrix` on the only host.
 
 > **Warning:** Enabling delegation narrows what the `server_name` host serves — but the three rules on that host are `Prefix` rules, `/.well-known/matrix`, `/_matrix` and `/_tuwunel`, so everything underneath them stays routed on the apex host, `/.well-known/matrix/support`, the client API at `/_matrix/client/*`, the SSO callback and the rest of `/_tuwunel` included. What moves to the delegated host's `/` rule is every path outside those three prefixes: the admin surface (`/_synapse/admin/*`, `/_synapse/mas/*`), `/.well-known/openid-configuration`, and anything else the server registers at another root. Setting `serverNameWellKnownOnly: true` takes `/_matrix` and `/_tuwunel` off the apex as well, leaving the discovery documents alone there. See [Troubleshooting](./troubleshooting.md).
 

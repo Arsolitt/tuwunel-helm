@@ -110,7 +110,7 @@ The substitution step has consequences you cannot see in the ConfigMap:
 
 ## Chart-managed environment
 
-The chart writes seven variables on the server container, in this order, before any user-supplied environment. The example column is the value from `helm template ci charts/tuwunel -f charts/tuwunel/ci/minimal-values.yaml` (`server_name: matrix.ci.example`, default `service.port` and default CPU limit):
+The chart writes up to seven variables on the server container, in this order, before any user-supplied environment. The first five always render; the two thread counts render only when `resources.limits.cpu` is set. The example column is the value from `helm template ci charts/tuwunel -f charts/tuwunel/ci/minimal-values.yaml` (`server_name: matrix.ci.example`, default `service.port` and default CPU limit):
 
 | Variable | Source | Example value |
 |---|---|---|
@@ -136,7 +136,7 @@ Every value the chart fills in is additive-only. Each injection is guarded by `h
 |---|---|---|
 | `config.global.address` | `"::"` in `config.toml` and as `TUWUNEL_ADDRESS` | `statefulset.yaml` |
 | `config.global.database_path` | `/data/db` | `statefulset.yaml` |
-| `resources.limits.cpu` | One thread (the schema normally requires both `requests` and `limits`, so this is visible only when schema validation is skipped) | `statefulset.yaml` |
+| `resources.limits.cpu` | Nothing — with `cpu` absent, neither `TOKIO_WORKER_THREADS` nor `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` is rendered (the schema still requires the `limits` block itself) | `statefulset.yaml` |
 | Data volume claim name | `<fullname>-data` (`persistence.data.existingClaim` wins) | `pvc-data.yaml`, `statefulset.yaml` |
 | Backup volume claim name | `<fullname>-backup` (`backup.existingClaim` wins) | `pvc-backup.yaml`, `statefulset.yaml` |
 | `ingress.tlsSecretName` | `<fullname>-tls` | `tuwunnel/ingress.yaml` |
@@ -145,7 +145,7 @@ Every value the chart fills in is additive-only. Each injection is guarded by `h
 | `config.global.well_known.livekit_url` | `https://<rtc.domain>`, only when `rtc.enabled` and `rtc.domain` are set, native minting is off, and neither `livekit_url` nor `rtc_transports` exists | `tuwunnel/configmap.yaml` |
 | `config.global.livekit` | `url = "wss://<rtc.domain>"`, `api_key = "${LIVEKIT_KEY}"`, `api_secret = "${LIVEKIT_SECRET}"`, only when `rtc.native.enabled` is true and `global.livekit` is absent | `tuwunnel/configmap.yaml` |
 | `config.global.well_known.rtc_transports` | one `[[global.well_known.rtc_transports]]` entry with `type = "livekit"` and `url = "wss://<rtc.domain>"`, only when `rtc.native.enabled` is true and `rtc_transports` is absent | `tuwunnel/configmap.yaml` |
-| `config.global.database_backup_path` | `backup.path` (`/backups`), only when `backup.enabled` | `tuwunnel/configmap.yaml` |
+| `config.global.database_backup_path` | `backup.path` as normalized (`/backups`), only when `backup.enabled` | `tuwunnel/configmap.yaml` |
 | `config.global.database_backups_to_keep` | `backup.keep` as an integer (`7`), only when `backup.enabled` | `tuwunnel/configmap.yaml` |
 | `config.global.admin_signal_execute` | A one-element list `["server backup-database"]` from `backup.command`, only when `backup.enabled` and `backup.scheduled` | `tuwunnel/configmap.yaml` |
 | `rtc.jwt.env` entries | `LIVEKIT_URL=wss://<rtc.domain>`, `LIVEKIT_FULL_ACCESS_HOMESERVERS=<server_name>`, `LIVEKIT_JWT_BIND=:8080`; only without `rtc.native.enabled`, whose credentials come from `rtc.native.envFromSecret` (default `rtc.livekit.envFromSecret`) on the homeserver init container | `rtc/jwt-deployment.yaml` |
@@ -165,7 +165,7 @@ Two layouts are derived rather than defaulted, and both matter as soon as you de
 
 | `resources.limits.cpu` | Derived threads |
 |---|---|
-| unset | `1` |
+| unset | neither `TOKIO_WORKER_THREADS` nor `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` is rendered |
 | `1` (number, the chart default) | `1` |
 | `2` (number) | `2` |
 | `0.25` (number) | `1` — fractional cores round up |
@@ -175,7 +175,7 @@ Two layouts are derived rather than defaulted, and both matter as soon as you de
 | `"1500m"`, `"2000m"` | `2` |
 | `"0.5"` | `1` |
 | `"1.5"` | `2` |
-| `0`, `"0m"` | render fails: `resources.limits.cpu must be greater than zero: got "0"` |
+| `0`, `"0m"` | render fails: `resources.limits.cpu must be greater than zero: got "0"` (the message quotes the value you wrote, so `"0m"` reports `got "0m"`) |
 | `"banana"` | render fails: `resources.limits.cpu must be a positive CPU quantity such as "1500m" or "2": got "banana"` |
 
 The `m` suffix is the only millicore form: it is stripped, divided by 1000 and rounded up. Everything else is a core count, fractional or not, also rounded up. Zero, a negative value and an unparseable string fail the render rather than yield a runtime with no worker; the result is never below `1`.
@@ -214,8 +214,8 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | RTC range order | `port_range_start` > `port_range_end` in `hostNetwork` mode | `rtc.livekit.config.rtc.port_range_start 50200 is greater than rtc.livekit.config.rtc.port_range_end 50100: the UDP media range would be empty` |
 | RTC range halves | only one of `port_range_start`/`port_range_end` set in `hostNetwork` mode | `rtc.livekit.config.rtc.port_range_start and rtc.livekit.config.rtc.port_range_end go together: set both halves of the UDP media range, or neither` |
 | RTC TCP/range overlap | `tcp_port` lies inside the UDP range | `rtc.livekit.config.rtc.tcp_port 7881 lies inside rtc.livekit.config.rtc.port_range_start/end 7881-7890: LiveKit would bind the same number as its RTC TCP port and as a UDP media port; move the range or the TCP port` |
-| RTC host collision | `rtc.domain` equals a homeserver exposure host while `rtc.gateway.enabled` is true | `rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own` |
-| Removed JWT variable | `LIVEKIT_JWT_PORT` appears in `rtc.jwt.env` or `rtc.jwt.envRaw` | `LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example ":8080")` (`envRaw` has a variant naming only `rtc.jwt.envRaw`) |
+| RTC host collision | the RTC Gateway route renders (`rtc.gateway.enabled`) and `rtc.domain` equals a host the homeserver Gateway routes render: `gateway.enabled` must be true, `server_name` is compared only when `includeServerName` is true, and the delegated host and `gateway.hostnames` are compared when they supply a hostname (all after port/scheme normalisation) | `rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own` |
+| Deprecated JWT variable | `LIVEKIT_JWT_PORT` appears in `rtc.jwt.env` or `rtc.jwt.envRaw` (the variable is deprecated but still read, and the chart also sets `LIVEKIT_JWT_BIND`, which the service refuses to run with) | `LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)` (`envRaw` has a variant naming only `rtc.jwt.envRaw`) |
 | RTC credential divergence | `rtc.native.envFromSecret` and `rtc.livekit.envFromSecret` differ | `rtc.native.envFromSecret ({...}) and rtc.livekit.envFromSecret ({...}) disagree: both RTC pods read one credential map, so set the same LIVEKIT_KEY/LIVEKIT_SECRET in both or in the one that is enabled` |
 | RTC credential map incomplete | the resolved map lacks `LIVEKIT_KEY` or `LIVEKIT_SECRET` while `rtc.enabled` is true | `rtc.livekit.envFromSecret needs LIVEKIT_KEY and LIVEKIT_SECRET when rtc.enabled is true: the LiveKit server and the homeserver read the same map (resolved credential map: {})`; native minting emits `rtc.native.enabled needs LIVEKIT_KEY and LIVEKIT_SECRET: set both in rtc.native.envFromSecret (or rtc.livekit.envFromSecret) so the init container can substitute them into [global.livekit] (resolved credential map: {})` |
 | JWT credential map differs | `rtc.jwt.envFromSecret` is set but differs from the resolved LiveKit map | `rtc.jwt.envFromSecret and rtc.livekit.envFromSecret must be the same mapping, but they differ ({...} vs {...}): both RTC pods read one LIVEKIT_KEY/LIVEKIT_SECRET, so set both to the same secret/key references` |
@@ -224,10 +224,14 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | Reserved annotation | `podAnnotations` (homeserver or LiveKit) sets a chart checksum | `podAnnotations must not set the reserved annotation "checksum/config" (value "forced"): the chart computes it to decide when the pod has to restart` (the LiveKit pod names `checksum/livekit-config`) |
 | Service transition, headless | the live Service is headless and the render no longer is | `service.type="NodePort"/service.clusterIP="None" cannot replace the live headless Service "ci-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by `kubectl -n <namespace> delete service <fullname>` |
 | Service transition, VIP | the live Service has a VIP and the render changes or removes it | `service.type="ClusterIP"/service.clusterIP="None" cannot replace the live Service "ci-tuwunel" (clusterIP "10.43.0.12"): a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:` followed by the delete command |
+| Service transition, loadBalancerClass | either the live Service or the rendered Service is a `LoadBalancer` and `spec.loadBalancerClass` differs (add, change or remove) | `service.type="LoadBalancer"/service.loadBalancerClass="example.com/other" cannot replace the live Service "ci-tuwunel" (loadBalancerClass "example.com/lb"): a LoadBalancer Service's spec.loadBalancerClass is immutable once set, so the Service must be deleted and recreated. Run:` followed by the delete command |
 | Backup path collision | `backup.path` is `/data`, `/tmp` or `/tmp/config` | `backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config` |
+| Backup path inside data | `backup.path` is any path under `/data/` (for example `/data/backups` or `/data/db`) | `backup.path "/data/db" is inside the chart-owned data mount /data; the backup volume must not shadow the data volume or the database, so choose a directory outside /data` |
+| Backup path equals the database path | `backup.path` equals `config.global.database_path` | `backup.path "/backups" is also config.global.database_path; the backup volume would cover the database, so choose a separate directory` |
+| Database path inside the backup path | `config.global.database_path` is under `backup.path` by prefix | `config.global.database_path "/backups/db" is inside backup.path "/backups"; the backup volume would cover the database, so choose a separate directory` |
 | Backup path root | `backup.path` is `/` | `backup.path "/" would mount the container root; choose a directory on its own volume` |
 | Scheduled sidecar without backups | `backup.scheduled` with `backup.enabled: false` | `backup.scheduled needs backup.enabled: the sidecar mounts the crontab ConfigMap, which only the backups-enabled render creates` |
-| Extra mount collision | an `extraVolumeMounts` path collides with a chart mount, with `backup.path`, or repeats another entry | `extraVolumeMounts[0].mountPath "/data" collides with the chart-owned mount at that path`; `extraVolumeMounts[0].mountPath "/backups" collides with backup.path "/backups"`; `extraVolumeMounts[1].mountPath "/mnt/x" is also used by extraVolumeMounts[0]; every mountPath must be unique` |
+| Extra mount collision | an `extraVolumeMounts` path collides with a chart mount, with `backup.path`, overlaps `backup.path` by prefix, or repeats another entry | `extraVolumeMounts[0].mountPath "/data" collides with the chart-owned mount at that path`; `extraVolumeMounts[0].mountPath "/backups" collides with backup.path "/backups"`; `extraVolumeMounts[0].mountPath "/backups/media" overlaps backup.path "/backups" by prefix; the backup volume must not cover another mount`; `extraVolumeMounts[1].mountPath "/mnt/x" is also used by extraVolumeMounts[0]; every mountPath must be unique` |
 | Database path | `config.global.database_path` is outside `/data` and every extra mount | `config.global.database_path "/var/lib/db" must be under /data or under one of the extraVolumeMounts mount paths (/data); otherwise the database is not on a mounted volume and is lost with the container` |
 | Backup config conflict | an explicit `config.global.database_backup_path` differs from `backup.path` | `config.global.database_backup_path (/elsewhere) must equal backup.path (/backups): the chart mounts backup.path and the server writes backups there` |
 | Retention config conflict | an explicit `config.global.database_backups_to_keep` differs from `backup.keep` | `config.global.database_backups_to_keep (3) must equal backup.keep (7): the chart renders one retention value` |
@@ -236,23 +240,51 @@ Guards fail with `Error: execution error at (<template>:<line>:<column>): <messa
 | PDB bounds, none | neither bound is set | `podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable are both empty: set exactly one of the two bounds` |
 | NetworkPolicy with hostNetwork | `networkPolicy.enabled` and RTC `hostNetwork` | `networkPolicy.enabled cannot govern rtc.livekit.networkMode=hostNetwork: a CNI NetworkPolicy does not apply to hostNetwork pods, so the policy would look effective while all host traffic stayed open; set rtc.livekit.networkMode=pod or disable networkPolicy.enabled` |
 | ServiceMonitor without RTC | `metrics.serviceMonitor.enabled` with `rtc.enabled: false` | `metrics.serviceMonitor.enabled is true but rtc.enabled is false: there is no LiveKit Service to scrape; enable rtc or disable metrics.serviceMonitor.enabled` |
+| Metrics port divergence | `metrics.serviceMonitor.enabled` and a user-supplied `rtc.livekit.config.prometheus.port` differs from `metrics.serviceMonitor.port` | `metrics.serviceMonitor.port is 6789 but rtc.livekit.config.prometheus.port is 6790: the chart renders the metrics Service port and the LiveKit prometheus.port from metrics.serviceMonitor.port, so the two must not diverge; remove the prometheus.port override or set it to the same value` |
+| Metrics port collision | `metrics.serviceMonitor.port` equals `rtc.livekit.config.port` or `rtc.livekit.config.rtc.tcp_port` | `metrics.serviceMonitor.port 6789 collides with a LiveKit TCP listener: rtc.livekit.config.port is 6789 and rtc.livekit.config.rtc.tcp_port is 7881, and the ci-tuwunel-livekit Service cannot declare two TCP ports with the same number; give the metrics port a distinct value` |
 | PVC retention conflict | `pvcAnnotations` sets `helm.sh/resource-policy` to something other than `keep` while `retain` is true | `pvcAnnotations sets helm.sh/resource-policy to "delete" while persistence.data.retain is true; set persistence.data.retain=false or drop the annotation` (the backup claim names `backup.retain`) |
 | Gateway hostname cap | the rendered HTTPRoute hostname union exceeds 16 | `gateway renders 17 hostnames across its HTTPRoutes (delegate.ci.example, h01.ci.example, ...), more than the 16 the chart allows for one Gateway exposure: reduce gateway.hostnames` |
 | Narrowed apex, no delegation (Ingress) | `serverNameWellKnownOnly` with no delegated domain | `serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only host this Ingress serves, so narrowing it to /.well-known/matrix would leave every other path unroutable` |
 | Narrowed apex, no delegation (Gateway) | the same on the Gateway path | `serverNameWellKnownOnly=true needs config.global.well_known.server: without a delegated domain the server_name host is the only hostname the route serves, so narrowing it to /.well-known/matrix would leave every other path unroutable` |
-| Self-delegation narrowed | `serverNameWellKnownOnly` with `well_known.server == server_name` | `serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (ci.example), so that host carries both the discovery documents and the client API; drop the value to keep the catch-all rule, or delegate to a different host` |
+| Self-delegation narrowed | `serverNameWellKnownOnly` with `well_known.server == server_name` while `includeServerName` renders the apex; both exposure paths refuse it | `serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name (ci.example), so that host carries both the discovery documents and the client API; drop the value to keep the catch-all rule, or delegate to a different host`; the Gateway emits its own wording: `serverNameWellKnownOnly=true cannot narrow the only host to discovery: config.global.well_known.server equals server_name ("ci.example"); set config.global.well_known.server to a different host or disable serverNameWellKnownOnly` |
 | Delegated-domain URL | `config.global.well_known.server` contains `://` | `config.global.well_known.server must be a bare host:port, not a URL: "https://delegated.ci.example" - it is written into config.toml and served as m.server, and the server refuses a URL at startup` |
 | Host field shape | a rendered host value is a URL, a wildcard where none is allowed, or not a DNS name | `server_name must be a bare hostname, not a URL: "https://matrix.ci.example"`; `server_name must not be a wildcard hostname: "*.ci.example"`; `server_name must be a DNS hostname (lowercase RFC 1123 labels, no IP literal and no trailing dot): "[2001:db8::5]:8448"`; `server_name must be a DNS hostname, not an IP address: "203.0.113.10"` |
 
+The PDB bounds are validated by the schema before the template: each accepts a non-negative integer,
+the empty string (unset), or a `0%`–`100%` string, so `"half"`, `-1` and `"101%"` are schema errors
+and never reach the guard. The template owns only the set-one-not-both rule, and `""` counts as
+unset for both PDB rows in this table.
+
 The host-shape messages substitute the label that produced the value, so the same four sentences
 appear with `ingress.extraHosts`, `gateway.hostnames`, `rtc.domain` or
-`config.global.well_known.server` in place of `server_name`.
+`config.global.well_known.server` in place of `server_name`. `server_name` goes through
+`tuwunel.host` only when `includeServerName` is true: with it false the apex is excluded from every
+host field, so a Matrix name that is not a DNS hostname (an IP literal, for example) renders, while
+every host that is rendered still has to be DNS.
+
+Two properties cut across the table:
+
+- **Paths are normalized before they are compared.** Every container path is trimmed, an empty or
+  relative path is refused, a doubled slash and a `.` or `..` segment are refused, and one trailing
+  slash is removed (`/backups/` becomes `/backups`; `/` stays `/`). The values are not rewritten,
+  except that `backup.path`, `config.global.database_path` (rendered as `TUWUNEL_DATABASE_PATH`) and
+  the injected or explicit `database_backup_path` render the normalized form; the comparison of an
+  explicit `database_backup_path` to `backup.path` also happens after normalization. The backup-path
+  checks run only while `backup.enabled` is true, because that is the only time the path is mounted.
+- **The Service-transition guard is upgrade-only.** It reads the live Service through `lookup`,
+  which is empty under `helm template` and `helm lint`, so a plain render never fires it. The kind
+  gate cannot exercise the `loadBalancerClass` branch either, because kind cannot create a classed
+  `LoadBalancer` Service.
 
 ### Cron validation messages
 
 The values schema checks only that `backup.schedule` has five whitespace-separated fields. The
-template parser accepts `*`, numbers, comma lists, `a-b` ranges and `/step` on `*` or a range, checks
-each field's bounds and rejects reversed ranges and zero steps. It emits one of:
+template accepts any whitespace between the fields, collapses every run of it to a single space,
+validates the five fields, and writes the **normalized** expression to the crontab — busybox `crond`
+splits a spool line on single spaces, so `0  3 * * *` would otherwise reach it as six fields. A block
+scalar with a trailing newline is accepted; a block holding two complete expressions still fails the
+five-field count (10 fields). The parser accepts `*`, numbers, comma lists, `a-b` ranges and `/step` on `*` or a
+range, checks each field's bounds and rejects reversed ranges and zero steps. It emits one of:
 
 ```text
 backup.schedule must be a five-field cron expression, got 4 fields: "0 3 * *"
@@ -303,11 +335,14 @@ Above the templates, `Chart.yaml` sets `kubeVersion: '>=1.31.0-0'`, so Helm refu
 | `service.port` below 1024 or above 65535 | `at '/service/port': 'oneOf' failed, none matched` |
 | `config.global.log` outside the enum | `at '/config/global/log': value must be one of 'trace', 'debug', 'info', 'warn', 'error'` |
 | `image.digest` in the wrong shape | `at '/image/digest': 'sha256:not-a-digest' does not match pattern '^sha256:[a-f0-9]{64}$'` |
+| `podDisruptionBudget.minAvailable: -1`, `"half"` or `"101%"` (same for `maxUnavailable`) | `at '/podDisruptionBudget/minAvailable': 'oneOf' failed, none matched` |
+| `serviceAccount: null` (or `podDisruptionBudget`, `networkPolicy`, `metrics`) | `at '': missing property 'serviceAccount'` (the same shape naming the nulled block) |
+| `rtc.native: null` | `at '/rtc': missing property 'native'` |
 | More than 16 `gateway.hostnames` | `at '/gateway/hostnames': maxItems: got 17, want 16` |
 | A required block removed (`probes`, `backup`, `gateway`) | `at '': missing property 'probes'` (the same shape for `backup` and `gateway`) |
 | `server_name` empty | `at '/server_name': minLength: got 0, want 1` |
 
-Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`, `config.global.log`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup` and `gateway` to be present, even when you only intend to disable them — nulling any of those blocks fails here, before a template runs. See [Configuring the server](./configuration.md) for the value-by-value view.
+Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`, `config.global.log`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`, `serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics` to be present, even when you only intend to disable them — a `null` removes the key instead of merging, so nulling any of those blocks fails here, before a template runs rather than with a nil-pointer template error. `rtc` itself requires `native` and `livekit`. Only the main `image.tag` accepts a `{{ ... }}` template; `initContainer.image.tag`, `busybox.image.tag`, `rtc.jwt.image.tag` and `rtc.livekit.image.tag` use the plain tag pattern and refuse one. See [Configuring the server](./configuration.md) for the value-by-value view.
 
 ## Reconciliation and rollouts
 
@@ -377,13 +412,13 @@ Each row was checked against the rendered output of the CI scenarios and against
 | No Gateway or GatewayClass | The Gateway API templates render only `HTTPRoute`, `TCPRoute` and `UDPRoute`; attaching to a Gateway you run is the contract ([Gateway API](./gateway-api.md)) |
 | No database bootstrap Job, no wait-for-database init container | The pod has exactly one init container (`config-processor`) and it never mounts the data volume; the server migrates itself on first start, which is what the startup probe budget covers |
 | No RBAC | The chart can create a ServiceAccount (`serviceAccount.create`, token mount off) but no `Role`, `RoleBinding`, `ClusterRole` or `ClusterRoleBinding` |
-| No homeserver metrics | The only metrics object is the opt-in LiveKit ServiceMonitor; tuwunel exposes no supported Prometheus endpoint and the chart renders no PodMonitor for it |
+| No homeserver metrics | The only metrics object is the opt-in LiveKit ServiceMonitor: when `metrics.serviceMonitor.enabled` is true the chart injects `prometheus.port` into `livekit.yaml`, adds the same `metrics` port to the LiveKit Deployment and Service, and scrapes it at `/metrics`. tuwunel exposes no supported Prometheus endpoint, and the chart renders no PodMonitor for it |
 | No autoscaling | No HPA or VPA: upstream does not support horizontal scalability, and `replicas` is fixed at `1` on the StatefulSet and both RTC Deployments |
 | No high availability | `replicas` is hardcoded to `1` on the StatefulSet and both RTC Deployments; the release notes warn that scaling the StatefulSet risks quiet data corruption, and nothing in the chart stops two writers on one RocksDB directory |
 | No validation of the configuration *contents* | `config` is a free-form object; a nested mapping where upstream wants an array of tables — `config.global.identity_provider` written as a YAML mapping — passes `helm lint` and renders `[global.identity_provider]`, and stops the server at startup instead ([Troubleshooting](./troubleshooting.md), [Configuring the server](./configuration.md)) |
 
 ## How CI proves a render
 
-`hack/runtime-check.sh` is the layer that executes something: it renders a fixture and then drives the real image with what the render says. In the script's own words, it "hardcodes no env name, no path and no probe" — it takes the environment from the *rendered* init container (same image, command, args and env, with each `secretKeyRef` faked by a placeholder), the config path from the rendered `TUWUNEL_CONFIG` (falling back to the init container's output path), the database path from the rendered `TUWUNEL_DATABASE_PATH`, and finally runs the rendered probe command and readiness URL. `AGENTS.md` states the rule that keeps it honest: if the script has to know something the manifests do not say, that is a bug in the manifests.
+`hack/runtime-check.sh` is the layer that executes something: it renders a fixture and then drives the real image with what the render says. It takes the environment from the *rendered* init container (same image, command, args and env, with each `secretKeyRef` faked by a placeholder), the config path from the rendered `TUWUNEL_CONFIG` (falling back to the init container's output path), the database path from the rendered `TUWUNEL_DATABASE_PATH`, and finally runs the rendered probe command and readiness URL. It hardcodes no env name, no path and no probe **except four fixed fallbacks it knows by name**: the `LIVEKIT_KEY`/`LIVEKIT_SECRET` credential names it checks in the resolved map, `/data/db` when the render supplies no database path, and `busybox:1.37` as the image for the manual crontab-signal fallback. Everything else comes from the manifests; `AGENTS.md` states the rule that keeps it honest — if the script has to know something the manifests do not say, that is a bug in the manifests.
 
 The release pipeline, the fixture conventions and the exact commands are on [Development and releases](./development.md); the value-level reference is the [chart README § Environment Variables](../charts/tuwunel/README.md#environment-variables) and [chart README § What the chart derives](../charts/tuwunel/README.md#what-the-chart-derives).

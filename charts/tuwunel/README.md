@@ -141,15 +141,17 @@ The following tables list the configurable parameters of the tuwunel chart and t
 | `busybox.image.pullPolicy`         | busybox pull policy                                                                         | `IfNotPresent`                     |
 | `imagePullSecrets`                 | Pull secrets for the StatefulSet, both RTC Deployments and the `helm test` pod              | `[]`                               |
 | `serviceAccount.create`            | Create the chart's ServiceAccount; the pods run as it                                       | `true`                             |
-| `serviceAccount.name`              | ServiceAccount name; empty uses `<fullname>` with `create: true` and the namespace default account with `create: false` | `""`                               |
+| `serviceAccount.name`              | ServiceAccount name; empty uses `<fullname>` with `create: true` and the namespace default account with `create: false`; a non-empty name must be a DNS-1123 subdomain | `""`                               |
 | `serviceAccount.automountServiceAccountToken` | Mount an API token into the pods; the workloads do not call the API server                  | `false`                            |
 
 With `serviceAccount.create: true` the chart renders a ServiceAccount named
 `serviceAccount.name` (the release fullname when empty) and points the StatefulSet, both RTC
 Deployments and the `helm test` pod at it. With `create: false` a non-empty `name` attaches that
 existing account; an empty `name` renders no `serviceAccountName`, so the pods run as the
-namespace's default account. `automountServiceAccountToken` is set on the created ServiceAccount
-only, so it does not apply to an account you point at with `create: false`.
+namespace's default account. A non-empty `name` also has to be a DNS-1123 subdomain (lowercase
+labels, no underscores, at most 253 characters): the schema refuses anything else instead of the
+API server rejecting the rendered ServiceAccount. `automountServiceAccountToken` is set on the
+created ServiceAccount only, so it does not apply to an account you point at with `create: false`.
 
 `includeServerName: false` takes `server_name` out of the host fields the chart renders: the Ingress
 rule and its TLS host, and the `HTTPRoute` hostname. Set it to `false` when the apex is served
@@ -163,7 +165,9 @@ move: `TUWUNEL_SERVER_NAME` and `config.toml` keep `server_name`, and the delega
 `ingress.extraHosts` and `gateway.hostnames` still render. The render refuses the value when it
 would leave an Ingress or an `HTTPRoute` without a hostname: an Ingress with an empty `rules` list
 routes nothing, and a route with an empty `hostnames` list matches every hostname its listener
-serves. See
+serves. While it is excluded, `server_name` reaches no host field and is not validated as one: a
+legal Matrix name that is not a DNS hostname, such as an IP literal, renders as long as
+`TUWUNEL_SERVER_NAME` and `config.toml` carry it. See
 [Exposing the homeserver with Ingress](https://github.com/Arsolitt/tuwunel-helm/blob/main/docs/ingress.md).
 
 The Gateway API render splits the homeserver across two routes whenever the apex is rendered
@@ -180,7 +184,12 @@ all three paths: clients and scripts that address `server_name` directly and ski
 `/.well-known/matrix/*` from the apex, which is the layout this value opts into. The apex keeps its
 TLS host either way: its DNS points at the cluster, which is why the chart serves it at all. The
 render refuses the value without a delegated domain - there is no apex route to narrow, and
-narrowing the only host served would leave the client API unroutable.
+narrowing the only host served would leave the client API unroutable. With the apex rendered, it
+also refuses the value when the delegated domain normalises to `server_name` itself (a
+self-delegation): the two routes
+would then share one host, the catch-all would keep serving `/_matrix` there, and the narrowing
+would be a silent no-op. The Ingress and the Gateway API path apply that check alike; a
+self-delegation without `serverNameWellKnownOnly` is legal and keeps rendering.
 
 `dibi/envsubst:1` is published for `linux/amd64` only. On an arm64 node either point
 `initContainer.image` at a multi-arch (or mirrored) equivalent or pin the pod to an amd64 node;
@@ -192,6 +201,11 @@ A set digest has to be a full `sha256:<64 hex>` value, renders as `repository@di
 the tag; the schema rejects a malformed one. The tag's `minLength` still refuses an empty tag at
 `helm lint`/`helm template` time, where it used to render `<repository>:` and fail in the kubelet
 as `InvalidImageName`.
+
+Only the main `image.tag` is rendered through `tpl()`, so it may reference other values (for
+example `{{ .Chart.AppVersion }}`). `initContainer.image.tag`, `busybox.image.tag`,
+`rtc.jwt.image.tag` and `rtc.livekit.image.tag` are literal: a templated value there is refused by
+the schema rather than rendered into an image reference the kubelet cannot resolve.
 
 ### Environment Variables
 
@@ -231,7 +245,7 @@ The `config` section is converted directly into the tuwunel configuration file. 
 | `config.global.allow_federation`            | Whether to allow federating with other Matrix servers                                       | `false`                  |
 | `config.global.trusted_servers`             | Servers to trust when federating                                                            | `[]`                     |
 | `config.global.tls`                         | TLS configuration                                                                           | `{}`                     |
-| `config.global.log`                         | Log level: `trace`, `debug`, `info`, `warn`, `error`, or a tracing-subscriber directive list such as `info,tuwunel=debug` | `info`                   |
+| `config.global.log`                         | Log level: a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug`; the schema accepts either shape, not a bare typo | `info`                   |
 | `config.global.ip_source`                   | Where the client IP is read from (`connect_info` plus 7 header sources); see below          | unset (`connect_info`)   |
 | `config.global.ip_source_trusted_subnets`   | CIDRs that keep their connection address instead of `ip_source`                             | unset (`[]`)             |
 | `config.global.db_pool_max_workers`         | RocksDB thread pool size; upstream default 2048 can exceed the pod task limit                | unset (upstream `2048`)  |
@@ -319,6 +333,13 @@ set an address to pin it. `loadBalancerIP`, `loadBalancerClass` and `loadBalance
 rendered for a `LoadBalancer` only, `externalIPs` for every type. `loadBalancerIP` is deprecated
 upstream and ignored when `loadBalancerClass` names a non-default provider; prefer
 `loadBalancerClass` on new installs.
+
+`loadBalancerClass` is immutable once the Service has been a `LoadBalancer`: adding it, changing it
+or removing it on a live release is refused by the API server. On a cluster-connected upgrade the
+chart reads the live Service with `lookup` and fails the render first, printing the
+`kubectl delete service` command to run before repeating the upgrade. The guard is upgrade-only:
+`lookup` is empty under `helm template` and `helm lint`, and the `kind` gate cannot create a
+classed LoadBalancer, so neither exercises it.
 
 `service.port` is rendered into the Service, the Ingress backends, the container port and
 `TUWUNEL_PORT`. Setting `config.global.port` to a different number fails the render instead of
@@ -529,10 +550,10 @@ What `backup.enabled: true` renders:
 | `backup.storageClass`        | Storage class for the backup claim (same three-way rule as above)     | `""`                   |
 | `backup.accessMode`          | Backup PVC access mode                                               | `ReadWriteOnce`        |
 | `backup.size`                | Backup PVC size                                                      | `5Gi`                  |
-| `backup.path`                | Mount path and `database_backup_path`; must not be `/`, `/data`, `/tmp` or `/tmp/config` | `/backups`             |
+| `backup.path`                | Mount path and `database_backup_path`; normalized before use, so a trailing `/` is dropped, and `.`/`..`/`//` are refused. May not be `/`, lie at or under `/data`, or overlap the database or an extra mount | `/backups`             |
 | `backup.keep`                | `database_backups_to_keep`; older backups are pruned after a new one  | `7`                    |
 | `backup.scheduled`           | Add the SIGUSR2 cron sidecar and crontab ConfigMap; needs `enabled`   | `false`                |
-| `backup.schedule`            | Five-field cron expression for the sidecar                           | `0 3 * * *`            |
+| `backup.schedule`            | Five-field cron expression for the sidecar; any whitespace between fields is accepted and the rendered crontab line is normalized to single spaces | `0 3 * * *`            |
 | `backup.command`             | The admin command a SIGUSR2 runs (`admin_signal_execute`)            | `server backup-database` |
 | `backup.sidecar.resources`   | Resources for the cron sidecar                                       | 10m/32Mi requests, 100m/64Mi limits |
 
@@ -551,14 +572,20 @@ evidence is on the server side: its `Created database backup` log line and the e
 `kubectl logs <pod> -c backup` looks the same whether or not the job ran - an empty sidecar log is
 not a missing backup.
 
-`backup.path` is a mount path, so the chart checks it against its own mounts: it may not be `/`,
-and it may not equal `/data`, `/tmp` or `/tmp/config` - the last mount wins, so a collision would
-hide the chart's volume or the container's writable scratch space. It is only mounted when
-`backup.enabled` is true, so the check only applies then. `extraVolumeMounts` may not collide
-with those chart-owned paths, with `backup.path` or with each other, and
-`config.global.database_path` has to stay under `/data` or under one of the extra mounts; all three
-rules fail the render with the offending path named. Keep `backup.path` on its own volume - a
-backup that shares a volume with the database does not survive losing it.
+`backup.path` is a mount path, so the chart normalizes it and then checks it against its own
+mounts. The canonical form drops one trailing `/` (`/backups/` becomes `/backups`), and a path
+containing a `.` segment, a `..` segment or a doubled `//` is refused outright - the kubelet and
+the chart's prefix tests would otherwise disagree about where it points. The normalized path may
+not be `/`, may not equal `/tmp` or `/tmp/config`, and may not be at or under `/data`: a backup
+volume under the data mount would shadow the database and would not survive losing that volume.
+It also may not cover `config.global.database_path`, be covered by it, or overlap an
+`extraVolumeMounts` mount by prefix. The injected `database_backup_path` is the same normalized
+path, so the volume and the server's write path always agree. The check only applies while
+`backup.enabled` is true. `extraVolumeMounts` may not collide with those chart-owned paths, with
+`backup.path` or with each other, and `config.global.database_path` has to stay under `/data` or
+under one of the extra mounts; all of these rules fail the render with the offending path named.
+Keep `backup.path` on its own volume - a backup that shares a volume with the database does not
+survive losing it.
 
 The managed backup covers the database only: it does not include `media/` or any configured storage
 provider, so back those up separately (a second volume, `restic`, or the provider's own bucket
@@ -778,8 +805,8 @@ the environment, so a values edit rolls the pod.
 | Parameter                          | Description                                                          | Default |
 | ---------------------------------- | -------------------------------------------------------------------- | ------- |
 | `podDisruptionBudget.enabled`      | Render a PodDisruptionBudget for the homeserver pod                  | `false` |
-| `podDisruptionBudget.minAvailable` | Pods that must stay available: a non-negative integer or a 0-100% string; set it or `maxUnavailable` | `1` |
-| `podDisruptionBudget.maxUnavailable` | Pods that may be unavailable: a non-negative integer or a 0-100% string; set it or `minAvailable` | `""` |
+| `podDisruptionBudget.minAvailable` | Pods that must stay available: an integer `>= 0` or a `0-100%` string; `""` means unset. Set it or `maxUnavailable` | `1` |
+| `podDisruptionBudget.maxUnavailable` | Pods that may be unavailable: an integer `>= 0` or a `0-100%` string; `""` means unset. Set it or `minAvailable` | `""` |
 | `networkPolicy.enabled`            | Render a NetworkPolicy selecting every pod of the release            | `false` |
 | `networkPolicy.ingress`            | Additional ingress rules, passed through with `toYaml`               | `[]`    |
 | `networkPolicy.egress`             | Additional egress rules, passed through with `toYaml`                | `[]`    |
@@ -789,8 +816,10 @@ satisfied while a node drains and blocks the eviction. To allow the drain, set
 `podDisruptionBudget.maxUnavailable: 1` and clear `podDisruptionBudget.minAvailable` (its default is
 `1`) by setting it to `""`; leave the budget disabled to take no position. The render refuses both
 bounds set together and both empty, so always clear the bound you are not using - `minAvailable: ""`
-when choosing `maxUnavailable`, and the reverse. The budget selects the homeserver pod only, not the
-RTC Deployments or the `helm test` pod.
+when choosing `maxUnavailable`, and the reverse. Each bound is either a non-negative integer, the
+empty string (unset), or a `0-100%` string: a negative integer, a value like `"half"`, and a
+percentage outside that range are schema errors before a PodDisruptionBudget is rendered. The
+budget selects the homeserver pod only, not the RTC Deployments or the `helm test` pod.
 
 `networkPolicy.enabled` renders one policy selecting every pod of the release - the selector is
 name and instance labels with no component, so the homeserver, both RTC pods and the test pod are
@@ -806,14 +835,31 @@ that looks effective while host traffic stays open; use `pod` mode or leave the 
 | Parameter                              | Description                                                          | Default |
 | -------------------------------------- | -------------------------------------------------------------------- | ------- |
 | `metrics.serviceMonitor.enabled`       | Render a ServiceMonitor for the LiveKit Service                      | `false` |
-| `metrics.serviceMonitor.port`          | TCP port LiveKit serves Prometheus metrics on; exposed as the metrics Service port | `6789` |
+| `metrics.serviceMonitor.port`          | TCP port LiveKit serves Prometheus metrics on; injected as `rtc.livekit.config.prometheus.port`, and exposed as the LiveKit container and Service port named `metrics` | `6789` |
 | `metrics.serviceMonitor.interval`      | Scrape interval                                                      | `30s`   |
 | `metrics.serviceMonitor.scrapeTimeout` | Per-scrape timeout                                                   | `10s`   |
 | `metrics.serviceMonitor.labels`        | Extra labels for the ServiceMonitor (the Prometheus selector)        | `{}`    |
 
 `metrics.serviceMonitor` needs the `monitoring.coreos.com` CRDs in the cluster and
-`rtc.enabled: true`: the ServiceMonitor scrapes `/metrics` on the LiveKit Service's `http` port,
-and a render without the RTC Service fails with a message naming both.
+`rtc.enabled: true`: it scrapes the LiveKit Service, and a render without that Service fails with a
+message naming both. The chart owns the metrics port end to end. `metrics.serviceMonitor.port`
+(default `6789`) is injected as `rtc.livekit.config.prometheus.port` in `livekit.yaml`, declared as
+the LiveKit container port named `metrics`, and exposed on the `<fullname>-livekit` Service as the
+`metrics` port targeting that container port. The rendered ServiceMonitor selects that Service and
+scrapes endpoint `metrics` at path `/metrics`, using `interval` and `scrapeTimeout`.
+
+With the ServiceMonitor enabled, two contradictions fail the render instead of shipping a target that can never be up:
+
+- a user-supplied `rtc.livekit.config.prometheus.port` that differs from
+  `metrics.serviceMonitor.port` - the Service would expose one port and LiveKit would listen on
+  another;
+- a `metrics.serviceMonitor.port` that equals `rtc.livekit.config.port` or
+  `rtc.livekit.config.rtc.tcp_port` - the LiveKit Service cannot declare two TCP ports with the
+  same number.
+
+Enabling or disabling the ServiceMonitor changes `livekit.yaml` and the LiveKit pod template (the
+`checksum/livekit-config` annotation and the `metrics` container port), so it rolls the RTC pod.
+The homeserver has no Prometheus endpoint and the chart renders no ServiceMonitor for it.
 
 ### Resource Configuration
 
@@ -823,7 +869,12 @@ and a render without the RTC Service fails with a message naming both.
 | `resources.limits`     | CPU/Memory resource limits    | 1/512Mi         |
 
 The CPU limit also derives the thread counts the chart passes to the server
-(`TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS`).
+(`TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS`). The limit is read as a
+Kubernetes CPU quantity: `m` is the only millicore form, so `"2"` is two cores and `"1500m"` is
+1.5 cores; a fractional number of cores rounds up, so `"1500m"` yields two threads and `0.5` yields
+one. A limit that is zero or cannot be parsed fails the render, because a zero-worker runtime
+cannot serve. When `resources.limits` has no `cpu` key, neither variable is rendered and the server's own
+defaults apply.
 
 ### Verifying the deployment
 

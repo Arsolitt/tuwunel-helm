@@ -60,6 +60,10 @@ Error: execution error at (tuwunel/templates/tuwunnel/service.yaml): service.typ
 ```
 
 The same refusal covers the reverse direction (a live VIP Service being replaced by a headless one).
+`service.loadBalancerClass` is immutable once the Service has been a `LoadBalancer` as well: adding,
+changing or removing it on a live release is refused with the same delete/recreate command. That
+guard is upgrade-only — `lookup` returns nothing under `helm template`/`lint` and the `kind` gate
+cannot create a classed LoadBalancer, so neither exercises it.
 Moving off `clusterIP: None` is not just an object change: the StatefulSet keeps the Service as its
 governing Service, but per-pod DNS (`<pod>.<service>.<namespace>.svc`) is a property of a headless
 Service. Once the Service is no longer headless that name stops resolving; the Service DNS name
@@ -207,6 +211,10 @@ Error: execution error at (tuwunel/templates/tuwunnel/ingress.yaml:10:23): serve
 
 So the chart *does* validate hosts, and the schema does not: `server_name`, the delegated domain and
 `ingress.extraHosts` are free strings until an Ingress, Gateway route or the NOTES block renders them.
+Validation applies only to a host that is actually rendered. With `includeServerName: false` the
+`server_name` value reaches no Ingress rule and no TLS host, so it is never validated as a host: a
+legal Matrix name that is not a DNS name — an IPv6 literal, for example — installs fine and reaches
+only `TUWUNEL_SERVER_NAME` and `config.toml`.
 `ingress.extraHosts` is the only place a wildcard is meaningful — those entries are aliases the
 operator points at this Ingress, so `*.example.com` is accepted there and rendered quoted as-is. A
 wildcard in `server_name` or in `config.global.well_known.server` fails the same way:

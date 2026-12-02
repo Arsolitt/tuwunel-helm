@@ -54,10 +54,12 @@ Four things follow from that layout:
 > Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): config.global.database_path "/var/lib/tuwunel" must be under /data or under one of the extraVolumeMounts mount paths (/data); otherwise the database is not on a mounted volume and is lost with the container
 > ```
 >
-> The check is a path prefix: `database_path` may equal a mount path or be a child of it (`/data`
-> itself and `/data/db` both pass, as does `/var/lib/tuwunel/db` once an extra mount provides
-> `/var/lib/tuwunel`). It validates the **path**, not the volume behind it — the extra mount still
-> has to exist in `extraVolumeMounts`, match a volume, and be scheduled onto real storage. The
+> The check is a path prefix, after normalization: `database_path` may equal a mount path or be a
+> child of it (`/data` itself and `/data/db` both pass, as does `/var/lib/tuwunel/db` once an extra
+> mount provides `/var/lib/tuwunel`). A trailing slash is accepted and removed before the comparison
+> (`/data/db/` is checked as `/data/db`), while an empty or relative path, a doubled slash and a `.`
+> or `..` segment are refused. It validates the **path**, not the volume behind it — the extra mount
+> still has to exist in `extraVolumeMounts`, match a volume, and be scheduled onto real storage. The
 > read-only root filesystem is what makes a missing mount fatal: the server cannot create the
 > directory and fails at startup with a symptom that looks like a disk problem but is a
 > config/mount mismatch. A valid relocation to an extra volume looks like this:
@@ -395,26 +397,33 @@ A mount `name` has to match either an `extraVolumes` entry or one of the chart's
 > question, not a mount question.
 
 The render refuses colliding mount paths before the API server sees them, because the last mount on
-a path silently wins and two mounts on one path produce an API error that names neither value:
+a path silently wins and two mounts on one path produce an API error that names neither value. All
+three path kinds are normalized first — a trailing slash is accepted and removed (`/data/db/`
+becomes `/data/db`), while an empty path, a relative path, a doubled slash and a `.` or `..` segment
+are refused — so the checks compare canonical forms:
 
-- `backup.path` may not be `/` (`would mount the container root`), and may not equal `/data`,
-  `/tmp` or `/tmp/config` (`collides with the chart-owned mount at that path`). It also may not
-  equal any `extraVolumeMounts[].mountPath`.
+- `backup.path` may not be `/` (`would mount the container root`), may not equal `/data`, `/tmp` or
+  `/tmp/config` (`collides with the chart-owned mount at that path`), and may not be any path under
+  `/data/`. The backup volume has to survive losing the data volume and must not shadow the database,
+  so `/data/db` is refused too. It also may not equal or contain `config.global.database_path`, and
+  may not equal any `extraVolumeMounts[].mountPath`.
 - an `extraVolumeMounts[].mountPath` may not be one of those three chart-owned paths, may not equal
-  `backup.path`, and may not repeat another extra mount's path.
+  `backup.path`, may not overlap `backup.path` by prefix in either direction, and may not repeat
+  another extra mount's path.
 
 ```text
 Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config
+Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data/db" is inside the chart-owned data mount /data; the backup volume must not shadow the data volume or the database, so choose a directory outside /data
+Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/backups" is also config.global.database_path; the backup volume would cover the database, so choose a separate directory
 ```
 
-The backup check runs only while `backup.enabled` is true, because that is the only time
-`backup.path` is mounted. The guard is an **exact-path** check: a nested path such as
-`/data/backups` passes the render, and the `backup` volume is then mounted over the data mount at
-that path — the claim named by `backup.existingClaim` (by default `<fullname>-backup`), not the data
-claim. It does not share the data volume's fate; the nesting is just confusing and easy to misread
-in `kubectl exec`/`du` output, which is why `/backups` remains the recommendation. The way to actually put the repository on the
-data claim is `backup.existingClaim: <fullname>-data` (or another claim shared with it); no guard
-prevents that, so check what the claim points at.
+The backup checks run only while `backup.enabled` is true, because that is the only time `backup.path`
+is mounted. They are template refusals, not schema errors: the schema only requires `backup.path` to
+start with `/`, so `/data` and `/data/db` reach `tuwunel.assertMountPaths` and fail there. The
+normalized `backup.path` is what renders both as the container mount and as the injected
+`database_backup_path` (`/backups/` is written as `/backups`). The repository shares the data claim
+only when `backup.existingClaim` points at that claim (or another claim shared with it); keep
+`/backups` and its own claim.
 
 See [Pod Configuration](../charts/tuwunel/README.md#pod-configuration) for the neighbouring pod
 values.
@@ -430,9 +439,11 @@ Three things consume space, and only the first two are on the data claim:
 | Backup repository | its own claim at `backup.path` (default `/backups`) | only with `backup.enabled: true` — see [Backups and restore](./backups.md) |
 
 The chart gives you no volume-usage signal: `size` is a PVC request, not a quota or a monitor. The
-homeserver exports no metrics endpoint, and the optional `metrics.serviceMonitor` scrapes LiveKit's
-`/metrics` only — it needs `rtc.enabled` and the Prometheus Operator CRDs, and there is no
-`PodMonitor` or PVC-usage surface anywhere in the chart. There is no resize helper or
+homeserver exports no metrics endpoint. The optional `metrics.serviceMonitor` covers LiveKit only:
+it injects `metrics.serviceMonitor.port` (default `6789`) as LiveKit's `prometheus.port`, adds a
+`metrics` TCP port to the LiveKit Deployment and Service, and scrapes that port at `/metrics`; it
+needs `rtc.enabled` and the Prometheus Operator CRDs. There is no `PodMonitor` or PVC-usage surface
+anywhere in the chart. There is no resize helper or
 `allowVolumeExpansion` guidance: growing a claim is your storage class's behaviour, and watching it
 is cluster-level tooling's job (see [Day-2 operations](./operations.md#storage-and-growth)).
 

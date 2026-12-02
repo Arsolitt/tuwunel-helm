@@ -328,7 +328,7 @@ renders no RBAC objects, no homeserver ServiceMonitor and no autoscaler - the re
 | Value | Default | Effect |
 | --- | --- | --- |
 | `serviceAccount.create` | `true` | render a ServiceAccount named `serviceAccount.name`, or `<fullname>` when that is empty, and point the StatefulSet, both RTC Deployments and the `helm test` pod at it |
-| `serviceAccount.name` | `""` | the account to create, or - with `create: false` - the existing account to attach |
+| `serviceAccount.name` | `""` | the account to create, or - with `create: false` - the existing account to attach. A non-empty name must be a DNS-1123 subdomain |
 | `serviceAccount.automountServiceAccountToken` | `false` | rendered on the created ServiceAccount, so no pod gets an API token |
 
 The ServiceAccount has no permissions because the chart renders no `Role`, `RoleBinding`,
@@ -338,10 +338,16 @@ inherit. `automountServiceAccountToken` is set on the created account only - wit
 `serviceAccount.create: false` and a non-empty `name`, the pods run as your account and the pod
 template does not set the field, so that account's own `automountServiceAccountToken` decides.
 
+The name has to be a DNS-1123 subdomain (at most 253 characters, lowercase labels, no
+underscores), and the schema enforces it: `serviceAccount.name: Bad_Name` is refused before the
+ServiceAccount is rendered, instead of the API server rejecting the object.
+
 ### PodDisruptionBudget
 
 `podDisruptionBudget.enabled` (default `false`) renders a `policy/v1` PDB named `<fullname>` that
-selects the homeserver pods (`app.kubernetes.io/component: tuwunel`). Set exactly one of
+selects the homeserver pods (`app.kubernetes.io/component: tuwunel`). Each bound is a non-negative
+integer, the empty string (unset), or a `0-100%` string; a negative integer, `"half"`, or a
+percentage outside that range is a schema error before the template runs. Set exactly one of
 `minAvailable` and `maxUnavailable`; setting both, or neither, fails the render:
 
 ```text
@@ -353,9 +359,9 @@ The chart hardcodes `replicas: 1`, so `minAvailable: 1` makes every node drain a
 eviction wait for a replacement that cannot run beside the existing pod - the drain blocks instead
 of the database being at risk. `maxUnavailable: 1` (or leaving the PDB disabled) is the realistic
 choice for the single-writer StatefulSet — but `minAvailable` defaults to `1`, so clear it
-(`--set podDisruptionBudget.minAvailable=null`, or `""` in a values file) when you switch to
-`maxUnavailable`; otherwise both bounds are set and the render refuses the release with the
-both-set message above.
+(`--set podDisruptionBudget.minAvailable=`, or `""` in a values file - `null` is a schema error) when
+you switch to `maxUnavailable`; otherwise both bounds are set and the render refuses the release
+with the both-set message above.
 
 ### NetworkPolicy
 
@@ -388,9 +394,20 @@ object and leaves the traffic open. Two limitations are explicit:
 
 `metrics.serviceMonitor.enabled` (default `false`) renders a Prometheus Operator `ServiceMonitor`
 named `<fullname>-livekit`, selecting the LiveKit Service (`app.kubernetes.io/component: rtc-livekit`)
-and scraping `http` `/metrics` at `metrics.serviceMonitor.interval` (default `30s`) with
-`scrapeTimeout` (default `10s`). `metrics.serviceMonitor.labels` are merged onto the object for your
-Prometheus selector. Two preconditions fail closed:
+and scraping endpoint `metrics` at path `/metrics`, at `metrics.serviceMonitor.interval` (default
+`30s`) with `scrapeTimeout` (default `10s`). `metrics.serviceMonitor.labels` are merged onto the
+object for your Prometheus selector.
+
+The chart owns the whole chain from one value. `metrics.serviceMonitor.port` (default `6789`) is
+injected as `rtc.livekit.config.prometheus.port` in `livekit.yaml`, rendered as the LiveKit
+container port named `metrics`, and exposed with that name on the `<fullname>-livekit` Service.
+With the ServiceMonitor enabled, two contradictions fail closed instead of leaving a permanently down target:
+
+- `rtc.livekit.config.prometheus.port` set to a different value than
+  `metrics.serviceMonitor.port`;
+- a metrics port equal to `rtc.livekit.config.port` or `rtc.livekit.config.rtc.tcp_port`.
+
+Two preconditions also fail closed:
 
 - the `monitoring.coreos.com` CRDs have to be installed;
 - `rtc.enabled` has to be true, because there is no LiveKit Service otherwise:
@@ -399,9 +416,10 @@ Prometheus selector. Two preconditions fail closed:
   metrics.serviceMonitor.enabled is true but rtc.enabled is false: there is no LiveKit Service to scrape; enable rtc or disable metrics.serviceMonitor.enabled
   ```
 
-There is deliberately no homeserver ServiceMonitor or PodMonitor. tuwunel does not expose a
-supported Prometheus metrics endpoint, so there is nothing for the chart to scrape; the LiveKit
-ServiceMonitor is the only metrics object. For the same reason the chart renders no HPA: upstream
+Enabling or disabling the ServiceMonitor changes `livekit.yaml` and the LiveKit pod template, so it
+rolls the RTC pod. There is deliberately no homeserver ServiceMonitor or PodMonitor. tuwunel does
+not expose a supported Prometheus metrics endpoint, so there is nothing for the chart to scrape;
+the LiveKit ServiceMonitor is the only metrics object. For the same reason the chart renders no HPA: upstream
 does not support horizontal scalability, `replicas` is fixed at `1` on all workloads, and nothing in
 the chart makes two writers on one RocksDB directory safe.
 

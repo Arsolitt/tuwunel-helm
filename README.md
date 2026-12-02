@@ -178,7 +178,7 @@ exists only because a tag was pushed. Both tracks are cut from `main` and the ta
 
 | Track | Tag | GitHub release |
 | --- | --- | --- |
-| stable | `v2.1.0` | normal, takes "Latest" |
+| stable | `v2.1.0` | normal; takes "Latest" only when the version is >= the newest non-RC `v*` tag, otherwise `--latest=false` plus a `::warning::` backfill notice |
 | release candidate | `v2.1.0-rc.1` | pre-release, never "Latest" |
 
 1. Write the section the release body comes from: `## [<version>]` in

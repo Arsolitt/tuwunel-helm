@@ -61,7 +61,7 @@ The block and its defaults (the full list, with descriptions, is in the [chart R
 | `backup.path` | `/backups` | Mount path inside the container **and** `database_backup_path` |
 | `backup.keep` | `7` | `database_backups_to_keep` |
 | `backup.scheduled` | `false` | Adds the cron sidecar, the crontab ConfigMap and `shareProcessNamespace`; needs `backup.enabled: true`, and a render with the schedule alone is refused |
-| `backup.schedule` | `0 3 * * *` | Five-field cron expression for the sidecar |
+| `backup.schedule` | `0 3 * * *` | Five-field cron expression for the sidecar; any whitespace run between the fields is collapsed to one space, and the crontab is written with the normalized expression |
 | `backup.command` | `server backup-database` | The admin command a SIGUSR2 runs (`admin_signal_execute`) |
 | `backup.sidecar.resources` | `10m`/`32Mi` requests, `100m`/`64Mi` limits | Resources for the sidecar (required by the schema) |
 
@@ -91,29 +91,37 @@ agree with them. The render fails instead of letting one source silently win:
 | `admin_signal_execute` (only when `backup.scheduled: true`) | `[backup.command]`; the bare command string is accepted too | `config.global.admin_signal_execute ([server backup-database-now]) must equal backup.command (server backup-database): the sidecar's SIGUSR2 runs backup.command, and a different configured command would be overridden` |
 
 Equal values are accepted and skip injection; absent values are injected. The checks run only while
-`backup.enabled` is true — with backups off, those keys are your passthrough config. Leave all three
-out in normal use; writing them only adds a second place to drift.
+`backup.enabled` is true — with backups off, those keys are your passthrough config. `database_backup_path`
+is compared after both sides are normalized, and the chart injects the normalized `backup.path`
+(`/backups/` is written as `/backups`). Leave all three out in normal use; writing them only adds a
+second place to drift.
 
 The mount path is guarded too, before the API server rejects a duplicate mount or a mount silently
-shadows the chart's own:
+shadows the chart's own. Every path is normalized first: a trailing slash is accepted and removed
+(`/backups/` becomes `/backups`), while an empty path, a relative path, a doubled slash and a `.` or
+`..` segment are refused. With that canonical form:
 
-- `backup.path` may not be `/`, `/data`, `/tmp` or `/tmp/config`, and may not equal any
+- `backup.path` may not be `/`, `/data`, `/tmp`, `/tmp/config` or any path under `/data/` — the
+  backup volume has to survive losing the data volume and must not shadow the data volume or the
+  database. It may not equal or contain `config.global.database_path`, and it may not equal an
   `extraVolumeMounts[].mountPath`:
 
   ```text
   Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data" collides with the chart-owned mount at that path; choose a directory outside /data, /tmp and /tmp/config
+  Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/data/db" is inside the chart-owned data mount /data; the backup volume must not shadow the data volume or the database, so choose a directory outside /data
+  Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:...): backup.path "/backups" is also config.global.database_path; the backup volume would cover the database, so choose a separate directory
   ```
 
-- an extra mount may not use one of those three chart-owned paths, may not equal `backup.path`, and
-  may not repeat another extra mount's path.
+- an extra mount may not use one of those three chart-owned paths, may not equal `backup.path`,
+  may not overlap `backup.path` by prefix in either direction, and may not repeat another extra
+  mount's path.
 
-The backup-path check runs only while `backup.enabled` is true, because that is the only time the
-path is mounted. It is an **exact-path** check: a nested path such as `/data/backups` passes the
-render, and the `backup` volume is mounted over `/data` there — the claim named by
-`backup.existingClaim` (by default `<fullname>-backup`), not the data claim. The nesting is only a
-readability hazard. The repository shares the data claim
-only when `backup.existingClaim` points at that claim (or at another claim used for the data), and
-the chart does not prevent that; keep `/backups` and its own claim.
+The backup-path checks run only while `backup.enabled` is true, because that is the only time the
+path is mounted. They are **template refusals, not schema errors**: the values schema only requires
+`backup.path` to start with `/`, so `/data`, `/data/db` and the rest reach `tuwunel.assertMountPaths`
+and fail there. The repository shares the data claim only when `backup.existingClaim` points at that
+claim (or at another claim used for the data), and the chart does not prevent that; keep `/backups`
+and its own claim.
 
 ## The scheduled sidecar
 
@@ -123,7 +131,7 @@ the chart does not prevent that; keep `/backups` and its own claim.
 - a second container named `backup`, image `busybox:1.37` by default, started as `crond -f -l 8 -c /etc/crontabs` (foreground, so the container stays alive), as root with `SETGID`, `SETUID` and `KILL` added;
 - `shareProcessNamespace: true` on the pod.
 
-The ConfigMap's whole payload is the rendered schedule followed by the signal. With the default schedule it renders exactly:
+The ConfigMap's whole payload is the normalized schedule followed by the signal. With the default schedule it renders exactly:
 
 ```yaml
 data:
@@ -148,7 +156,7 @@ $ kubectl get pod <fullname>-0 -o jsonpath='{.spec.containers[?(@.name=="backup"
 > **Warning:** `backup.scheduled: true` without `backup.enabled: true` is refused at render time. The ConfigMap the sidecar mounts belongs to the enabled render, and the SIGUSR2 the job sends would run nothing because `admin_signal_execute` is injected only with backups on, so the chart fails instead of emitting a pod that cannot start:
 
 ```text
-Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:37:4): backup.scheduled needs backup.enabled: the sidecar mounts the crontab ConfigMap, which only the backups-enabled render creates
+Error: execution error at (tuwunel/templates/tuwunnel/statefulset.yaml:48:4): backup.scheduled needs backup.enabled: the sidecar mounts the crontab ConfigMap, which only the backups-enabled render creates
 ```
 
 > **Warning:** A four-field cron expression is refused by the schema, not silently accepted:
@@ -158,6 +166,13 @@ Error: values don't meet the specifications of the schema(s) in the following ch
 tuwunel:
 - at '/backup/schedule': '0 3 * *' does not match pattern '^\\s*\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s*$'
 ```
+
+Extra whitespace is not an error: the schema accepts any whitespace between the fields, a block
+scalar's trailing newline is accepted, the template collapses every whitespace run to one space, and
+the crontab is written with that normalized expression — `0  3 * * *` renders as `0 3 * * *`. A block
+scalar holding two complete expressions still fails the five-field count (`backup.schedule must be a
+five-field cron expression, got 10 fields: "…"`), and a single expression with invalid fields fails
+with its own message (see [Troubleshooting](./troubleshooting.md#rejected-at-render-time-template-guards)).
 
 ## How the schedule reaches the server
 

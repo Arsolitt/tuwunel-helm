@@ -127,9 +127,11 @@ that the rest of this page deals with.
 > homeserver. `helm.sh/chart` is kept off every pod template, and the StatefulSet's `checksum/config`
 > covers the rendered configuration and environment rather than chart metadata; LiveKit's rollout
 > hash covers only the rendered `livekit.yaml`. `helm upgrade` updates the objects and leaves the
-> pods running. A chart release that changes a default image tag or configuration, or any values
-> change that alters the pod template (`config.*`, `env*`, resources, probes, `args`), still rolls
-> the affected workload. The first upgrade from chart 2.2.4 or earlier is the one-time exception:
+> pods running. Enabling or disabling `metrics.serviceMonitor` is the exception on the RTC side:
+> it rewrites `livekit.yaml` (injecting `prometheus.port`) and the LiveKit pod template (the
+> `metrics` container port and the config checksum), so the LiveKit pod rolls once. A chart release
+> that changes a default image tag or configuration, or any values change that alters the pod
+> template (`config.*`, `env*`, resources, probes, `args`), still rolls the affected workload. The first upgrade from chart 2.2.4 or earlier is the one-time exception:
 > those pod templates carried `helm.sh/chart` (and LiveKit's checksum covered the ConfigMap's
 > labels), so removing it replaces every workload once even with unchanged values.
 
@@ -152,14 +154,14 @@ checklist. Rows in the first table require an edit to your values file.
 | The published default `registration_token` (`supa-dupa-secret-token`) is gone, and registration is disabled by default (`config.global.allow_registration: false`) | Bring your own token or shared secret: an `envFromSecret` entry (`REGISTRATION_TOKEN: <secret-name>/<key-name>`) plus `registration_token: "${REGISTRATION_TOKEN}"` under `config.global`; see [Secrets and hardening](./security.md) | Closed: `POST https://<server_name>/_matrix/client/v3/register` answers `403 M_FORBIDDEN: Registration has been disabled.` Broken secret: the server refuses to start with `Registration token was specified but is empty ("")` and `There was a problem with the 'registration_token' directive in your configuration` |
 | `config.global.blurhashing` and `config.global.antispam` were removed | Delete both keys | Quiet: v1.9.2 starts but logs `Config parameter "blurhashing" is unknown to tuwunel, ignoring.` on every start |
 | `rtc.ingress.path` and `rtc.ingress.extraHosts` are rejected instead of ignored | Delete both keys; the RTC ingress always routes the JWT paths and `/` | Schema: `Error: values don't meet the specifications of the schema(s) in the following chart(s): tuwunel: - at '/rtc/ingress': additional properties 'path' not allowed` |
-| Image bumps: tuwunel v1.9.2 (was v1.5.1), lk-jwt-service 0.10.0 (the chart's current pin; 1.x shipped `0.4.1`), LiveKit `v1.13.7` (was `v1.9.12`) | If you pin `image.tag`, raise it to v1.9.0 or newer. If RTC is enabled, review [Matrix RTC with LiveKit](./rtc.md): lk-jwt-service 0.10.0 has the `/get_token` contract, requires `LIVEKIT_FULL_ACCESS_HOMESERVERS` and replaced `LIVEKIT_JWT_PORT` with `LIVEKIT_JWT_BIND` (see [RTC images and native minting](#rtc-images-and-native-minting)) | Pinned old tag: the pod never becomes Ready. RTC: signalling breaks while the paths still answer |
+| Image bumps: tuwunel v1.9.2 (was v1.5.1), lk-jwt-service 0.10.0 (the chart's current pin; 1.x shipped `0.4.1`), LiveKit `v1.13.7` (was `v1.9.12`) | If you pin `image.tag`, raise it to v1.9.0 or newer. If RTC is enabled, review [Matrix RTC with LiveKit](./rtc.md): lk-jwt-service 0.10.0 has the `/get_token` contract, requires `LIVEKIT_FULL_ACCESS_HOMESERVERS` and deprecates `LIVEKIT_JWT_PORT` in favour of `LIVEKIT_JWT_BIND` (still read, but the chart refuses it next to the bind it derives; see [RTC images and native minting](#rtc-images-and-native-minting)) | Pinned old tag: the pod never becomes Ready. RTC: signalling breaks while the paths still answer |
 
 The second table is behaviour and config shape you have to plan for or check rather than mechanically
 edit.
 
 | Change | What it means for the upgrade |
 | --- | --- |
-| `config.global.log` defaults to `info` (documented as part of the v1.9 config surface in 2.0.0) | The log level is a config key, not an environment variable — tuwunel has no `RUST_LOG` knob, so a `RUST_LOG` entry in `env` never controlled it. Set `config.global.log` to `trace`, `debug`, `info`, `warn` or `error` |
+| `config.global.log` defaults to `info` (documented as part of the v1.9 config surface in 2.0.0) | The log level is a config key, not an environment variable — tuwunel has no `RUST_LOG` knob, so a `RUST_LOG` entry in `env` never controlled it. Set `config.global.log` to a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug`. Directive support is a relaxation of the earlier level-only rule: existing values keep working |
 | Array-of-tables keys have to keep the list shape: `identity_provider` and `well_known.rtc_transports` written as a nested mapping render as a single TOML table and stop the server | Check those keys in your values file; the chart cannot catch this for you, because `config` is an unvalidated passthrough. v1.9.2 exits with `invalid type: found string "Authentik", expected struct IdentityProvider for key "global.identity_provider.brand"`. See [Tuwunel Configuration](../charts/tuwunel/README.md#tuwunel-configuration) |
 | Every probe is now an exec probe running `tuwunel --health-check`; the readiness probe no longer uses `httpGet /_tuwunel/server_version` | With the defaults there is nothing to do, and the [Probes and database migrations](../charts/tuwunel/README.md#probes-and-database-migrations) budget is in place. Do not disable `probes.startup`: it is the only thing protecting the migration. If external monitoring scraped the old readiness path, point it at `/_tuwunel/server_version` or `/_matrix/client/versions` instead |
 | The startup probe allows 30 minutes (10s x 180) and `terminationGracePeriodSeconds` defaults to 1800 | Keep both at least as long as your database needs to migrate; Kubernetes' own grace-period default of 30 seconds would SIGKILL the migration. See the next section |
@@ -253,6 +255,12 @@ Run the printed command, then repeat `helm upgrade`. The replacement Service is 
 StatefulSet loses its stable per-pod DNS name (`<pod>.<fullname>.<namespace>.svc`); move anything
 that used it to the Service address. The chart never deletes the Service for you.
 
+`spec.loadBalancerClass` is immutable once the Service has been a `LoadBalancer`, too: adding it,
+changing it or removing it on a live release is refused by the API server. The same guard catches
+it first and prints the same delete/recreate command. It is upgrade-only by nature - `lookup`
+returns nothing under `helm template`, and the `kind` gate cannot create a classed LoadBalancer, so
+neither a render nor the kind job exercises it.
+
 ### PVC: access mode, storage class and size
 
 `accessModes`, `storageClassName` and `volumeMode` are immutable on an existing
@@ -313,9 +321,10 @@ The chart pins **lk-jwt-service 0.10.0**. That release carries the fix for
 **GHSA-rq24-fh66-rq7x**, an advisory that affects the earlier 0.x line, and it changed two
 environment settings:
 
-- `LIVEKIT_JWT_PORT` was replaced by `LIVEKIT_JWT_BIND`. The chart now refuses a render that still
-  sets the old name, instead of silently listening nowhere; use `LIVEKIT_JWT_BIND` (the chart
-  defaults it to `:8080`).
+- `LIVEKIT_JWT_PORT` is deprecated in favour of `LIVEKIT_JWT_BIND`, and still read by the service.
+  The chart derives `LIVEKIT_JWT_BIND` itself (`:8080`) and refuses a render that also sets
+  `LIVEKIT_JWT_PORT`: `lk-jwt-service` refuses to start with both, so remove the old name and keep
+  the derived bind.
 - `LIVEKIT_FULL_ACCESS_HOMESERVERS` no longer defaults to `*`; without it every token request fails.
   The chart derives it from `server_name`, so leave it unset unless you need a different set.
 

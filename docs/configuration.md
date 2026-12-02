@@ -116,7 +116,7 @@ its own.
 | `config.global.allow_registration` | boolean | `false` | Must be a TOML boolean. Opening registration needs a token (`registration_token` / `registration_token_file`), or the explicit `yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse` opt-in — with neither, startup fails. |
 | `config.global.allow_federation` | boolean | `false` | Must be a TOML boolean. Federation is off unless you turn it on; see [Federation and delegation](./federation.md). |
 | `config.global.trusted_servers` | string list (not shape-checked) | `[]` | Written as-is; matters only while federating. |
-| `config.global.log` | enum: `trace`, `debug`, `info`, `warn`, `error` | `"info"` | The only log-level knob — there is no `RUST_LOG` in tuwunel. Any other value is rejected by the schema at render time. |
+| `config.global.log` | a named level (`trace`, `debug`, `info`, `warn`, `error`) or a tracing-subscriber directive list such as `info,tuwunel=debug` | `"info"` | The only log-level knob — there is no `RUST_LOG` in tuwunel. The schema accepts the named levels and directive lists, but not a bare typo like `verbose`. Directive support is a relaxation of the earlier level-only rule, so no existing value stops working. |
 | `config.global.ip_source` | enum of 8 values | unset (server default `connect_info`) | Read the client IP from a proxy header. A misspelled value is rejected at render time; an unset value makes every client look like the ingress. |
 | `config.global.ip_source_trusted_subnets` | string list | unset | Peers in these CIDRs keep their connection address instead of the header value — the in-cluster pod CIDR belongs here. |
 | `config.global.db_pool_max_workers` | integer ≥ 1 | unset (upstream `2048`) | RocksDB worker/pool size. Upstream's default can exceed the pod's task limit on a many-core node and fail startup with `EAGAIN`; roughly the CPU limit is plenty. |
@@ -245,8 +245,10 @@ These are written on the server container by the chart. Do not set them yourself
 The `TUWUNEL_` prefix outranks the legacy `CONDUIT_` / `CONDUWUIT_` names, so a leftover
 `CONDUWUIT_PORT` in `env` no longer decides the port. See [Upgrading](./upgrade.md) for that
 breaking change and [How the chart renders a running server](./internals.md) for the CPU-limit
-derivation (a fractional numeric limit such as `0.5` yields a fractional thread count; use the
-`"500m"` form).
+derivation. The limit is a Kubernetes quantity: `m` is the only millicore form, so `"2"` is two
+cores and `"1500m"` is 1.5; a fractional core count rounds up, so both `0.5` and `"500m"` yield one
+thread. A limit of zero or an unparseable value fails the render. With no `cpu` key under
+`resources.limits`, neither variable is rendered at all.
 
 > **Warning:** putting one of these names into `env` or `extraEnv` makes the chart emit it twice in
 > the same container, but nothing refuses it: the render exits 0, and the API server admits the pod.
@@ -414,8 +416,10 @@ tuwunel:
 ```
 
 The root object sets `additionalProperties: false` and requires `server_name`, `image`, `config`,
-`service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup` and `gateway`; nulling a
-required block is rejected the same way as deleting it. The classes of rejection you are most likely
+`service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`,
+`serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics`; nulling a required block is
+rejected the same way as deleting it. Inside `rtc`, `native` and `livekit` are required members for
+the same reason. The classes of rejection you are most likely
 to meet, with the exact message for each:
 
 | Class | What you wrote | Rejection |
@@ -438,7 +442,13 @@ to meet, with the exact message for each:
 | Missing required value | `server_name` left at the shipped `""` (including a values file that omits it), or set to `null` | `- at '/server_name': minLength: got 0, want 1` for the empty/default case; `- at '': missing property 'server_name'` only when the key is explicitly nulled |
 | Below minimum | `service.port: 80` (or `"80"`) | `- at '/service/port': 'oneOf' failed, none matched`, then `minimum: got 80, want 1,024` — the chart's single port must be 1024–65535, so a Service on 80 is not supported |
 | Above maximum | `rtc.livekit.config.port: 70000` | `- at '/rtc/livekit/config/port': maximum: got 70,000, want 65,535` — `port`, `rtc.tcp_port`, `rtc.udp_port` and `rtc.port_range_start`/`port_range_end` are all 1–65535 |
-| Bad enum | `config.global.log: verbose` | `- at '/config/global/log': value must be one of 'trace', 'debug', 'info', 'warn', 'error'` |
+| Not a level or a directive list | `config.global.log: verbose` | `- at '/config/global/log': 'oneOf' failed` — `verbose` matches neither the named-level enum nor the directive-list grammar; a valid directive list such as `info,tuwunel=debug` is accepted |
+| Below minimum | `podDisruptionBudget.minAvailable: -1` | `- at '/podDisruptionBudget/minAvailable': 'oneOf' failed`, with `minimum: got -1, want 0` underneath — each PDB bound is an integer `>= 0`, `""` (unset), or a `0-100%` string |
+| Bad pattern | `podDisruptionBudget.minAvailable: half` | `- at '/podDisruptionBudget/minAvailable': 'oneOf' failed` — `"half"` is neither an integer nor a percentage |
+| Missing required block | `serviceAccount: null`, `podDisruptionBudget: null`, `networkPolicy: null`, `metrics: null` or `rtc.native: null` | `- at '': missing property '<block>'` (or `- at '/rtc': missing property 'native'`) — required root blocks and RTC members cannot be nulled |
+| Bad pattern | `serviceAccount.name: Bad_Name` | `- at '/serviceAccount/name': 'Bad_Name' does not match pattern '^$\|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'` — a non-empty name has to be a DNS-1123 subdomain |
+| Bad image tag | `busybox.image.tag: "{{ .Chart.Version }}"` | rejected by the literal-tag rule — only the main `image.tag` is rendered through `tpl()`, so a templated value on busybox, init, JWT or LiveKit is refused |
+| Above maximum | `metrics.serviceMonitor.port: 70000` | `- at '/metrics/serviceMonitor/port': maximum: got 70,000, want 65,535` — the metrics TCP port is bounded to 1–65535 |
 | Bad pattern | `service.clusterIP: web` | `- at '/service/clusterIP': 'anyOf' failed`, with the IPv4 and IPv6 literal patterns underneath: `clusterIP` is `""`, `"None"` or an IP literal |
 | Bad CIDR | `service.loadBalancerSourceRanges: [10.0.0.0/33]` | `- at '/service/loadBalancerSourceRanges/0': 'anyOf' failed`, followed by the IPv4 and IPv6 CIDR patterns |
 | Bad image reference | `image.digest: sha256:abc` | `- at '/image/digest': 'sha256:abc' does not match pattern '^sha256:[a-f0-9]{64}$'` |
@@ -459,8 +469,9 @@ Three properties of this gate are worth remembering:
 - **It only knows what the chart pins.** `config` is a passthrough, so an unknown key inside
   `config`, a wrong TOML shape (see [TOML shapes](#toml-shapes)) or an unbindable address all render
   cleanly and are decided by the server at startup.
-- `config.global.log` is enum-checked against the five documented levels, so a level tuwunel does
-  not recognise is rejected at schema time, not left for the server.
+- `config.global.log` accepts the five named levels and tracing-subscriber directive lists such as
+  `info,tuwunel=debug`. A bare value that is neither — `verbose`, say — is rejected at schema time;
+  the directive form is a relaxation of the earlier level-only rule, not a breaking change.
 
 ### Render-time guards
 
@@ -504,10 +515,10 @@ this table is the behaviour that matters when you turn one on.
 | `persistence.data.retain` | `true` | Renders `helm.sh/resource-policy: keep` on the data claim, so `helm uninstall` leaves the volume behind. Setting it to `false` lets the claim be deleted with the release. |
 | `backup.retain` | `true` | The same policy on the backup claim; a retained claim is what still holds the backups after `backup.enabled` is turned off or the release is renamed. |
 | `image.digest` | unset | Pins the server image by digest (`sha256:` plus 64 hex characters). A digest wins over `image.tag`; the same key exists on `initContainer.image`, `busybox.image`, `rtc.jwt.image` and `rtc.livekit.image`. |
-| `serviceAccount.create` | `true` | Renders the `<fullname>` ServiceAccount. `serviceAccount.name` names an existing one when `create: false`; `automountServiceAccountToken` defaults to `false` because no chart pod talks to the API server. |
-| `podDisruptionBudget.enabled` | `false` | Renders a `policy/v1` PDB named `<fullname>`. Set exactly one of `minAvailable`/`maxUnavailable` (the render refuses both, or neither); with one replica a `minAvailable` bound blocks node drains. |
+| `serviceAccount.create` | `true` | Renders the `<fullname>` ServiceAccount when `name` is empty. `serviceAccount.name` names an existing one when `create: false`; a non-empty name must be a DNS-1123 subdomain. `automountServiceAccountToken` defaults to `false` because no chart pod talks to the API server. |
+| `podDisruptionBudget.enabled` | `false` | Renders a `policy/v1` PDB named `<fullname>`. Each bound is an integer `>= 0`, `""` (unset), or a `0-100%` string; a negative integer or `"half"` is a schema error. Set exactly one of `minAvailable`/`maxUnavailable` (the render refuses both, or neither); with one replica a `minAvailable` bound blocks node drains. |
 | `networkPolicy.enabled` | `false` | Renders a `networking.k8s.io/v1` NetworkPolicy selecting every pod of the release, with your raw `networkPolicy.ingress`/`egress` rules passed through. Refused together with `rtc.livekit.networkMode: hostNetwork`, where a CNI policy would not apply. |
-| `metrics.serviceMonitor.enabled` | `false` | Renders a `monitoring.coreos.com/v1` ServiceMonitor for the LiveKit `/metrics` endpoint. Requires `rtc.enabled: true` (the render refuses it otherwise); `interval` and `scrapeTimeout` are Prometheus durations (`30s`, `1m`). |
+| `metrics.serviceMonitor.enabled` | `false` | Renders a `monitoring.coreos.com/v1` ServiceMonitor scraping the LiveKit Service's `metrics` port at `/metrics`. Requires `rtc.enabled: true` (the render refuses it otherwise); `metrics.serviceMonitor.port` (default `6789`) is injected as `rtc.livekit.config.prometheus.port` and exposed on the LiveKit container and Service, so a divergent override or a collision with a LiveKit TCP port fails the render. Enabling it rolls the RTC pod. `interval` and `scrapeTimeout` are Prometheus durations (`30s`, `1m`). |
 | `rtc.livekit.podSecurityContext` | non-root, uid/gid 1000, `RuntimeDefault` seccomp | Pod-level context for the LiveKit Deployment. Extra fields are allowed. Both this and `securityContext` are required: setting either to `null` removes it and the schema refuses the install. |
 | `rtc.livekit.securityContext` | no privilege escalation, read-only root filesystem, `ALL` capabilities dropped | Container-level context for LiveKit. Override either object when a privileged port (LiveKit's own TURN on 53/3478/5349, for example) has to be bound. |
 

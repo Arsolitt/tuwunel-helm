@@ -105,15 +105,15 @@ What each kind of edit does (directly rendered and compared):
 | Contents of a Secret referenced by `envFromSecret` | unchanged | unchanged | **no** — the old value stays live until something recreates the pod |
 | `image.tag` / `image.digest`, `rtc.jwt.image.*`, `rtc.livekit.image.*` | unchanged (unless the change also lands in `config.toml`) | image differs | yes, for the workload whose image changed |
 | `resources`, `args`, `service.port`, `probes.*`, `podLabels`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `imagePullSecrets`, `extraVolumes`, `extraVolumeMounts`, `persistence.data.enabled`, `persistence.data.existingClaim`, `backup.existingClaim`, and the pod-facing `backup.*` keys (`enabled`, `path`, `keep`, `scheduled`, `command`, `sidecar.resources`) | unchanged (unless the key also lands in `config.toml`, which the backup keys do) | differs | yes |
-| `ingress.*`, `gateway.*`, `rtc.ingress.*`, `pvcAnnotations`, `service.annotations`, `service.externalIPs`, `service.loadBalancerIP` / `loadBalancerClass` / `loadBalancerSourceRanges` | unchanged | unchanged | no — Helm patches those objects directly |
+| `ingress.*`, `gateway.*`, `rtc.ingress.*`, `pvcAnnotations`, `service.annotations`, `service.externalIPs`, `service.loadBalancerIP` / `loadBalancerSourceRanges` | unchanged | unchanged | no — Helm patches those objects directly |
 | `persistence.data.size`, `backup.size` | unchanged | unchanged | no — the PVC is resized in place; the API allows growth only, and only when the StorageClass permits expansion |
 | `persistence.data.accessMode` / `storageClass`, `backup.accessMode` / `storageClass` | unchanged | unchanged | no pod roll, but the values are **immutable on an existing claim**: the API rejects the upgrade (see the claim rules below) |
-| `service.type` / `service.clusterIP` | unchanged | unchanged | no pod roll, but a headless ↔ VIP transition is refused by the render guard; delete the Service first |
+| `service.type` / `service.clusterIP` / `service.loadBalancerClass` | unchanged | unchanged | no pod roll, but a headless ↔ VIP transition, or adding/changing/removing `loadBalancerClass` on a LoadBalancer Service, is refused by the render guard; delete the Service first |
 | `backup.schedule` | unchanged | unchanged | no — the value is read only when the `<fullname>-backup-crontabs` ConfigMap is rendered, so that object changes and nothing in the pod template does |
 
 Three consequences the table cannot express:
 
-- **Service transition.** `service.type` alone is mutable in the API, but `service.clusterIP` is not, and the chart's default is headless (`clusterIP: None`). Moving from headless to `NodePort`/`LoadBalancer` (or back to a VIP) changes the `clusterIP` field, which the API cannot apply to a live Service. On a cluster-connected `helm upgrade` the render reads the live Service and fails with the command instead of half-applying the release:
+- **Service transition.** `service.type` alone is mutable in the API, but `service.clusterIP` is not, and the chart's default is headless (`clusterIP: None`). Moving from headless to `NodePort`/`LoadBalancer` (or back to a VIP) changes the `clusterIP` field, which the API cannot apply to a live Service. `spec.loadBalancerClass` is immutable once set as well: when either the live Service or the rendered Service is a `LoadBalancer`, the guard compares the class and refuses adding, changing or removing it. On a cluster-connected `helm upgrade` the render reads the live Service and fails with the command instead of half-applying the release:
 
   ```text
   Error: execution error at (...): service.type="LoadBalancer"/service.clusterIP="None" cannot replace the live headless Service "my-release-tuwunel": a Service's clusterIP is immutable, so the Service must be deleted and recreated. Run:
@@ -121,7 +121,7 @@ Three consequences the table cannot express:
     kubectl -n <namespace> delete service my-release-tuwunel
   ```
 
-  Run that command and repeat the upgrade. The recreated Service is no longer headless, so the StatefulSet loses its stable per-pod DNS (`<pod>.<fullname>.<namespace>.svc`); anything that addressed a pod through it has to move to the Service address or the pod IP.
+  Run that command and repeat the upgrade. The recreated Service is no longer headless, so the StatefulSet loses its stable per-pod DNS (`<pod>.<fullname>.<namespace>.svc`); anything that addressed a pod through it has to move to the Service address or the pod IP. The check is **upgrade-only**: `lookup` returns nothing under `helm template` and `helm lint`, so a plain render never sees it, and the kind gate does not exercise the class branch because kind cannot create a classed `LoadBalancer` Service.
 - **PVC immutability.** `accessMode`, `storageClass` and `volumeMode` cannot change on an existing claim; the API refuses the patch and the upgrade fails. `size` can grow, but a smaller request is rejected by the API — the chart cannot shrink a claim and does not try. Changing an immutable field means creating a new claim (with the data copied across) and pointing the release at it, normally through `persistence.data.existingClaim`; see [Storage and media](./storage-and-media.md).
 - **Retention annotations.** `persistence.data.retain` and `backup.retain` default to `true` and render `helm.sh/resource-policy: keep` on the claims the chart creates. Helm therefore keeps the claim through `helm uninstall` and when an upgrade stops rendering it (`enabled: false`, an `existingClaim`, or a renaming `fullnameOverride`/`nameOverride`). The annotation prevents Helm from deleting the PVC; it does not change the PersistentVolume's reclaim policy, so a `Delete`-policy volume is still destroyed once the claim itself is deleted. The full trigger list is in [Storage and media](./storage-and-media.md).
 
@@ -164,27 +164,25 @@ The upgrade procedure itself, including chart-version migrations, is in [Upgradi
 
 ## Resources and thread derivation
 
-`resources.limits.cpu` is not only a limit — it derives the two thread-count environment variables the chart sets, `TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` (both always get the same value).
+`resources.limits.cpu` is not only a limit — it derives the two thread-count environment variables the chart sets, `TOKIO_WORKER_THREADS` and `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` (both get the same value, and neither is rendered when `limits.cpu` is absent).
 
-The rule, from the template: a string limit is read as a CPU quantity in millicores — a trailing `m` is stripped, and a value containing `.` is `ceil`ed and multiplied by 1000 — and that millicore count is then divided by 1000, rounding up to whole threads unless it divides evenly. A non-string (plain YAML number) limit is used as the thread count literally.
-
-Measured by rendering the chart (v2.0.2) with each form:
+The rule, from `tuwunel.tokioThreads`: the value is read as a Kubernetes CPU quantity, quoted or not. A trailing `m` means millicores — strip it, divide by 1000 and round up. Every other form is a core count, fractional or not, and is also rounded up. Zero and an unparseable value fail the render instead of producing a runtime with no worker.
 
 | `resources.limits.cpu` | Rendered threads | Note |
 | --- | --- | --- |
 | `"1"` (chart default) | 1 | |
-| `250m` | 1 | rounds up from 0.25 |
-| `500m` | 1 | |
-| `1500m` | 2 | rounds up from 1.5 |
-| `2000m` | 2 | |
-| `"2"` (quoted) | 1 | misread as millicores — the trailing-`m` rule cannot tell `"2"` from `"2000m"` |
-| `2` (unquoted integer) | 2 | the numeric form means "this many threads" |
-| `0.5` (unquoted float) | `"0.5"` | fractional thread count reaches the server |
-| no `cpu` key in `limits` | 1 | |
+| `250m`, `500m`, `1000m` | 1 | 250m rounds up from 0.25 |
+| `1500m`, `2000m` | 2 | 1500m rounds up from 1.5 |
+| `"2"` or `2` | 2 | a bare number is cores, quoted or not |
+| `0.5` or `"0.5"` | 1 | fractional cores round up |
+| `"1.5"` | 2 | |
+| `0`, `"0m"` | render fails: `resources.limits.cpu must be greater than zero: got "0"` (the message quotes the value you wrote, so `"0m"` reports `got "0m"`) |
+| `"banana"` | render fails: `resources.limits.cpu must be a positive CPU quantity such as "1500m" or "2": got "banana"` |
+| `cpu` absent from `limits` | neither `TOKIO_WORKER_THREADS` nor `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` is rendered |
 
-So use a plain integer (`2`) or an `m`-suffixed string (`"2000m"`). The numeric form cannot express cores above 1000 either: `cpu: 4000` renders 4000 threads.
+Both spellings of a core count mean cores: `2` and `"2"` each render 2 threads, and a numeric `cpu: 4000` means 4000 cores, so it renders 4000 threads. Use `"2000m"` or `2` when you mean 2 threads.
 
-`resources.requests` (default `50m`/`128Mi`) and `resources.limits` (default `"1"`/`512Mi`) are both required — the schema refuses a values file without `limits` (`at '/resources': missing property 'limits'`). Dropping only the `cpu` key is allowed and falls back to one thread. See [chart README § Resource Configuration](../charts/tuwunel/README.md#resource-configuration) and [Configuring the server](./configuration.md).
+`resources.requests` (default `50m`/`128Mi`) and `resources.limits` (default `"1"`/`512Mi`) are both required — the schema refuses a values file without `limits` (`at '/resources': missing property 'limits'`). Dropping only the `cpu` key is allowed and renders neither thread variable. See [chart README § Resource Configuration](../charts/tuwunel/README.md#resource-configuration) and [Configuring the server](./configuration.md).
 
 On a node with many cores, also set `config.global.db_pool_max_workers`. Upstream's default of 2048 can exceed the pod's task limit and fail startup with `EAGAIN`; a value around the CPU limit (for example `64`) is plenty.
 
@@ -197,7 +195,7 @@ On a node with many cores, also set `config.global.db_pool_max_workers`. Upstrea
 | Media | `media/` under the database path, i.e. `/data/db/media` by default | same volume as the database |
 | Backup claim | `<fullname>-backup`, default `5Gi`, only when `backup.enabled` | mounted at `backup.path` (`/backups`) |
 
-The chart ships no usage metric and no PVC-usage surface; the optional `metrics.serviceMonitor` scrapes LiveKit's `/metrics` only and does not cover the homeserver or the volumes. `size` is only the PVC request. Watch the claim with cluster-level tooling:
+The chart ships no usage metric and no PVC-usage surface; the optional `metrics.serviceMonitor` scrapes LiveKit only — its `metrics` port (default `6789`) at `/metrics` — and does not cover the homeserver or the volumes. `size` is only the PVC request. Watch the claim with cluster-level tooling:
 
 ```console
 $ kubectl get pvc -l app.kubernetes.io/instance=my-release
@@ -290,7 +288,7 @@ Three RTC day-2 points that are easy to miss:
 
   With native minting there is no `-jwt` Deployment; the pair reaches the homeserver through its init container, so roll the StatefulSet instead.
 - **Pod Security.** The default `rtc.livekit.networkMode: hostNetwork` makes the LiveKit pod share the node's network namespace. That field is refused by the **Baseline** and **Restricted** Pod Security Standards, so the RTC namespace has to be `privileged` (or exempted) in that mode. LiveKit itself now defaults to non-root (`runAsUser: 1000`), a runtime-default seccomp profile, no capabilities, no privilege escalation and a read-only root filesystem — the `hostNetwork` field, not the container user, is what fails the policy. Use `networkMode: pod` if the namespace must stay restricted; if you keep `hostNetwork` and bind LiveKit's own TURN ports (53/3478/5349), override `rtc.livekit.securityContext` with the privilege those low ports need.
-- **ServiceMonitor.** `metrics.serviceMonitor.enabled` renders a Prometheus Operator `ServiceMonitor` for **LiveKit** only (port `http`, path `/metrics`); it requires `rtc.enabled` and the `monitoring.coreos.com` CRDs, and the render fails with a message when RTC is off. The homeserver has no scrape target — see [Storage and growth](#storage-and-growth) for volume monitoring.
+- **ServiceMonitor.** `metrics.serviceMonitor.enabled` renders a Prometheus Operator `ServiceMonitor` for **LiveKit** only. The chart injects `metrics.serviceMonitor.port` (default `6789`) as LiveKit's `prometheus.port`, adds a `metrics` TCP port to the LiveKit Deployment and Service, and the ServiceMonitor scrapes that `metrics` port at `/metrics`. A user-supplied `rtc.livekit.config.prometheus.port` must equal the value, and a value that collides with `rtc.livekit.config.port` or `rtc.livekit.config.rtc.tcp_port` fails the render. Changing the port rolls the RTC pod because the rendered `livekit.yaml` checksum changes. It requires `rtc.enabled` and the `monitoring.coreos.com` CRDs, and the render fails with a message when RTC is off. The homeserver has no scrape target — see [Storage and growth](#storage-and-growth) for volume monitoring.
 
 Details are in [Matrix RTC with LiveKit](./rtc.md).
 

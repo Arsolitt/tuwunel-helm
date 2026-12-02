@@ -32,3 +32,15 @@
 
 - Task: 05 (LiveKit metrics path, RTC collision guard, JWT wording).
 - Orchestrator correction supplied to the worker: the kubeconform loop includes `ci/render-only/*.yaml`, so the new ServiceMonitor fixture would fail `-strict` on `monitoring.coreos.com`; the worker must exclude that one fixture from the loop explicitly, not add a schema and not weaken the whole gate.
+
+### Wave 2 — green — `8efcd7a`
+
+- Task: 05 (LiveKit metrics path, RTC collision guard, JWT wording), plus the orchestrator correction to the workflow's render-only claims.
+- Gate: PASS (lint, renders, 42 schema refusals, 41 template refusals, selector check, `hack/rtc-metrics-check.py`, docs/secret gates, script syntax).
+- Targeted: `rtc-metrics-check.py` prints the metrics path OK (6789 in livekit.yaml, Deployment container port, Service port, ServiceMonitor endpoint); collision/divergence/JWT/no-RTC/rtc-domain fixtures all fail with `execution error at` and their expected substrings; every `ci/rtc-*.yaml` fixture still renders.
+- Deviation: kubeconform has no `monitoring.coreos.com` schema, so the new `rtc-metrics-values.yaml` is explicitly skipped in the kubeconform loop (commented `case` + notice) while every other fixture still validates with `Skipped: 0`. The orchestrator also qualified the workflow header and inventory summary; task 08 documents the exception.
+- Fixture counts after this wave: 22 scenarios, 9 render-only, 42 schema-invalid, 41 template-invalid (114 total).
+
+### Wave 3 — in progress
+
+- Tasks: 07 (operations/internals/troubleshooting/backups/storage) and 08 (chart README, reference/security/development docs, AGENTS.md), run in parallel isolated worktrees.

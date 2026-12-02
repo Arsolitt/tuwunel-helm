@@ -81,8 +81,12 @@ rule below) and never publishes.
   scenario and every `ci/render-only/*.yaml` fixture, and `helm template` + `kubeconform -strict`
   for the **default values**, each scenario and each render-only fixture on the Kubernetes versions
   in `env.KUBERNETES_VERSIONS` (the defaults are what the release job packages as-is, so they are
-  validated too). kubeconform has no built-in schema for `gateway.networking.k8s.io`, and `-strict`
-  turns a missing schema into a failure, so the job downloads the `HTTPRoute`/`UDPRoute`/`TCPRoute`
+  validated too; `ci/render-only/rtc-metrics-values.yaml` is the one render-only fixture skipped by
+  kubeconform, because `monitoring.coreos.com` has no schema in the pinned set - it is still linted).
+  The Kubernetes schema tarball is cached with `actions/cache` under a key of the schema commit and
+  checksum, and `sha256sum -c` still runs on every run, hit or miss. kubeconform has no built-in
+  schema for `gateway.networking.k8s.io`, and `-strict` turns a missing schema into a failure, so
+  the job downloads the `HTTPRoute`/`UDPRoute`/`TCPRoute`
   JSON schemas from a pinned `datreeio/CRDs-catalog` commit, checksum-verifies them, passes their
   directory as a second `-schema-location` next to the pinned Kubernetes archive, and fails whenever
   the summary is not `Skipped: 0` or the resource count differs from the render. The job also
@@ -118,8 +122,11 @@ rule below) and never publishes.
   `ci/minimal-values.yaml`, upgrades it to the tree in the checkout packaged at `2.3.0`, asserts the
   headless to NodePort upgrade is **refused** with the delete/recreate message
   (`cannot replace the live headless Service`, `must be deleted and recreated`), and installs a
-  fresh NodePort release from `ci/nodeport-values.yaml`. Both fixtures disable persistence: kind
-  ships no default StorageClass. `timeout-minutes: 20`, `packages: read`.
+  fresh NodePort release from `ci/nodeport-values.yaml`. That is the only transition it proves:
+  the `loadBalancerClass` immutability guard is upgrade-only (`lookup` is empty under
+  `helm template`), and kind cannot create a classed LoadBalancer, so neither the kind job nor a
+  plain render exercises it. Both fixtures disable persistence: kind ships no default StorageClass.
+  `timeout-minutes: 20`, `packages: read`.
 - `release-tag` - a `push` of a `v<version>` tag only, and it runs before the gates. It resolves the
   release with `hack/release.sh --check "$GITHUB_REF_NAME"` - the same script that cuts the tag, so
   the shape rules cannot drift - and refuses a tag that is not an ancestor of `origin/main`. A
@@ -137,9 +144,12 @@ rule below) and never publishes.
   attests its build provenance with `actions/attest-build-provenance`, then creates the GitHub
   release with `gh release create`: the body is the `## [<version>]` section from
   `hack/release-notes.sh "$VERSION" "$SECTION"`, the package plus its Sigstore bundle are the
-  uploaded assets, and the track is the flag - `--prerelease --latest=false` for a candidate,
-  `--latest` for a stable release (a pre-release has to be born one: `cr` cannot create it, and an
-  unflagged candidate is one consumers see as stable). Then `cr index` - given
+  uploaded assets, and the track is the flag - `--prerelease --latest=false` for a candidate; a
+  stable release asks `hack/release-latest.sh`, which prints `--latest` when the version is at
+  least the newest non-RC `v*` tag and `--latest=false` with a `::warning::` for a backfill (the
+  precedence decision is `hack/semver-compare.py`); the same computed flag is passed to
+  `gh release create` and to a `gh release edit` re-run. A pre-release has to be born one: `cr`
+  cannot create it, and an unflagged candidate is one consumers see as stable. Then `cr index` - given
   `--release-name-template 'v{{ .Version }}'`, because that template is the tag it looks the
   release up by - `--push` rewrites `index.yaml` on `gh-pages`; the pinned `cr` comes from
   `helm/chart-releaser-action` (SHA pinned, `# v1.9.0`) with `install_only: true`, because the
@@ -157,13 +167,23 @@ Rules that keep this honest:
   plus its sha256, `KUBERNETES_SCHEMA_COMMIT` plus `KUBERNETES_SCHEMA_SHA256`, the pinned
   `datreeio/CRDs-catalog` commit with `HTTPROUTE_SCHEMA_SHA256`/`UDPROUTE_SCHEMA_SHA256`/
   `TCPROUTE_SCHEMA_SHA256`, the Kubernetes versions, and `CHART_RELEASER_VERSION` (`v1.8.1`, the
-  `cr` binary). Action `uses:` are commit SHAs with a version comment. Nothing uses `@latest`;
-  Dependabot bumps the actions, Renovate the image tags and tool versions.
+  `cr` binary). `actions/cache` is pinned at `0057852bfaa89a56745cba8c7296529d2fc39830` (`v4.3.0`).
+  Action `uses:` are commit SHAs with a version comment. Nothing uses `@latest`; Dependabot bumps
+  the actions, Renovate the image tags and tool versions. Renovate's Helm 3 rule is a `packageRules`
+  entry scoped by `matchCurrentValue: /^3\./` (the kubectl manager keeps its `v` prefix), and its
+  config validator is run manually - there is no CI job:
+  `npx --yes --package renovate renovate-config-validator .github/renovate.json`.
+
+  Renovate cannot compute a checksum, so its bump PRs pair a version with a hand-updated partner:
+  `KUBECONFORM_VERSION` ↔ `KUBECONFORM_SHA256`; `KUBERNETES_VERSIONS` ↔
+  `KUBERNETES_SCHEMA_COMMIT` and `KUBERNETES_SCHEMA_SHA256`; `CRDS_CATALOG_SHA` ↔
+  `HTTPROUTE_SCHEMA_SHA256`, `UDPROUTE_SCHEMA_SHA256` and `TCPROUTE_SCHEMA_SHA256`. The
+  `sha256sum -c` steps are the gate.
 - Four fixture categories, one meaning each: `charts/tuwunel/ci/*-values.yaml` must render **and**
   have its image started (22 fixtures), `ci/render-only/*.yaml` must render but is never started
-  (3), `ci/invalid/*.yaml` must be rejected by `values.schema.json` (32), and
+  (9), `ci/invalid/*.yaml` must be rejected by `values.schema.json` (42), and
   `ci/invalid-render/*.yaml` must be rejected by a template `fail`, naming the value in its
-  `# expect-error:` line (36). `lint`/`lint-helm3` cover the positive categories, `runtime` starts
+  `# expect-error:` line (41). `lint`/`lint-helm3` cover the positive categories, `runtime` starts
   only `ci/*-values.yaml`, and a fixture in the wrong folder makes the job that owns it fail, not
   pass.
 - The chart defaults are a supported configuration, so `lint` renders and validates them next to
@@ -192,8 +212,10 @@ Rules that keep this honest:
   trailer): stepping over it would leave its content out of the release.
 - `hack/runtime-check.sh` reads its images, env, paths and probes out of the render, and it needs a
   running Docker daemon; it is the only gate that executes the image, the rendered RTC pods, the
-  backup sidecar and the restore drill. If it needs to know something the manifests do not say,
-  that is a bug in the manifests.
+  backup sidecar and the restore drill. Four values are fixed in the script rather than read: the
+  env names `LIVEKIT_KEY`/`LIVEKIT_SECRET` whose refs it fakes, `/data/db` as the no-path fallback,
+  and `busybox:1.37` as the fallback signal image. If it needs to know anything else the manifests
+  do not say, that is a bug in the manifests.
 - `hack/selector-check.py` is the gate that keeps `spec.selector` applyable: no selector, on a
   workload or on a Service, may carry `helm.sh/chart`, `app.kubernetes.io/version` or
   `app.kubernetes.io/managed-by` in either `matchLabels` or `matchExpressions[].key` (including a

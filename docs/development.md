@@ -39,7 +39,7 @@ tuwunel-helm/
 │   ├── LICENSE                    # GPL-3.0, shipped in the .tgz
 │   ├── icon.svg                   # shipped in the .tgz and referenced by Chart.yaml
 │   ├── .helmignore                # excludes ci/ - fixtures never ship
-│   ├── ci/                        # 93 fixtures: 22 scenarios, 3 render-only, 32 invalid, 36 invalid-render
+│   ├── ci/                        # 114 fixtures: 22 scenarios, 9 render-only, 42 invalid, 41 invalid-render
 │   └── templates/
 │       ├── _helpers.tpl           # named templates (labels, fullname, ...)
 │       ├── NOTES.txt              # post-install notes
@@ -75,11 +75,11 @@ Four folders, one meaning each. The folder is the contract: a fixture in the wro
 | Folder | What the fixture must do | Owning job | Count |
 |---|---|---|---|
 | `charts/tuwunel/ci/*-values.yaml` | render `helm template` **and** start its image | `lint`, `lint-helm3`, `schema`, `runtime` | 22 |
-| `charts/tuwunel/ci/render-only/*.yaml` | render `helm template`; its image is never started | `lint`, `lint-helm3` | 3 |
-| `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema`, `lint-helm3` | 32 |
-| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema`, `lint-helm3` | 36 |
+| `charts/tuwunel/ci/render-only/*.yaml` | render `helm template`; its image is never started | `lint`, `lint-helm3` | 9 |
+| `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema`, `lint-helm3` | 42 |
+| `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema`, `lint-helm3` | 41 |
 
-`runtime` starts only `ci/*-values.yaml`; every `ci/render-only/*.yaml` file is rendered and schema-validated but never started, because its volumes reference claims a Docker-only runner cannot mount (or its command exits instead of serving). `lint` renders and schema-validates both positive categories, including the chart defaults.
+`runtime` starts only `ci/*-values.yaml`; every `ci/render-only/*.yaml` file is rendered but never started, because its volumes reference claims a Docker-only runner cannot mount (or its command exits instead of serving). `lint` schema-validates both positive categories, including the chart defaults, except `rtc-metrics-values.yaml`, whose ServiceMonitor has no schema in the pinned set and is covered by `hack/rtc-metrics-check.py` instead.
 
 ### Scenarios - `charts/tuwunel/ci/*-values.yaml`
 
@@ -115,8 +115,14 @@ Two rules shape a scenario. It must render, and the `runtime` job starts its tuw
 | Fixture | What it exercises, and why it is not started |
 |---|---|
 | `backup-existing-claim-values.yaml` | `backup.existingClaim` replaces the claim the chart would create, so the backup volume and its config still render; there is no claim to mount in Docker, so `runtime` never starts it |
+| `backup-path-trailing-slash-values.yaml` | `backup.path: "/backups/"` exercises the path normaliser: the mount and the injected `database_backup_path` both render as `/backups`; no claim exists to mount in Docker |
+| `cron-whitespace-values.yaml` | `backup.schedule: "0  3 * * *"` (doubled spaces) must render; the crontab template writes the canonical `0 3 * * * pkill -USR2 -x tuwunel` spool line; the runtime does not wait for a daily schedule |
 | `existing-claim-values.yaml` | `persistence.data.existingClaim` mounts a named claim instead of rendering one; the volume, mount and `persistence.data.enabled` interaction still have to render |
+| `log-directive-values.yaml` | `config.global.log: "info,tuwunel=debug"` exercises the tracing-subscriber directive form the schema accepts; there is no runtime behaviour to start beyond the server itself, and the scenario set does not need another boot |
 | `restore-args-values.yaml` | the restore recipe's `--restore-backup --maintenance --execute "server shutdown"` args render as a list, with the quoted command as one argument; `--restore-backup` makes the server restore and exit, so starting it would see a stopped container, not a serving one |
+| `rtc-domain-excluded-host.yaml` | `rtc.domain` equals `server_name`, but `gateway.enabled` and `includeServerName` are both false, so the RTC HTTPRoute has nothing to collide with; proves the collision guard compares only rendered hostnames |
+| `rtc-metrics-values.yaml` | the ServiceMonitor success path: RTC plus `metrics.serviceMonitor.enabled`, so `prometheus.port` is injected into `livekit.yaml` and the `metrics` container/Service port is rendered. kubeconform has no `monitoring.coreos.com` schema, so the fixture is rendered and linted but skipped by the kubeconform loop |
+| `server-name-ip-literal-excluded.yaml` | `server_name: "[2001:db8::5]:8448"` with `includeServerName: false` and an Ingress derived from `ingress.extraHosts`; proves an excluded Matrix name that is not a DNS host is never validated as one |
 
 ### Schema-rejected fixtures - `charts/tuwunel/ci/invalid/`
 
@@ -125,7 +131,7 @@ Two rules shape a scenario. It must render, and the `runtime` job starts its tuw
 | `backup-keep-zero.yaml` | `backup.keep: 0` |
 | `backup-null.yaml` | `backup: null` - a required top-level block the schema will not let disappear |
 | `backup-schedule-bad.yaml` | four-field cron `0 3 * *` in `backup.schedule` |
-| `config-log-invalid.yaml` | `config.global.log: verbose` - outside the schema's `trace`/`debug`/`info`/`warn`/`error` enum |
+| `config-log-invalid.yaml` | `config.global.log: verbose` - neither a named level nor a tracing-subscriber directive list, so it fails both arms of the schema's `oneOf` |
 | `config-quoted-boolean.yaml` | `config.global.allow_federation: "false"` |
 | `env-from-secret-without-key.yaml` | `envFromSecret` entry without the `secretName/key` form |
 | `env-name-invalid.yaml` | `env` key `2FA_TOKEN` - a container env name Kubernetes refuses (`^[-._a-zA-Z][-._a-zA-Z0-9]*$`), which would otherwise reach the API server |
@@ -153,6 +159,17 @@ Two rules shape a scenario. It must render, and the `runtime` job starts its tuw
 | `service-source-ranges-invalid.yaml` | a `loadBalancerSourceRanges` CIDR with a prefix longer than the address family allows |
 | `service-type-externalname.yaml` | `service.type: ExternalName` - the chart renders no `externalName`, so the type leaves the schema enum |
 | `unknown-top-level-key.yaml` | `ingres` (a typo'd top-level key) |
+| `busybox-tag-templated.yaml` | `busybox.image.tag: "{{ .Chart.Version }}"` - only the main `image.tag` goes through `tpl()`, so a templated tag on the sidecar image is refused |
+| `metrics-null.yaml` | `metrics: null` - a required top-level block |
+| `metrics-port-out-of-range.yaml` | `metrics.serviceMonitor.port: 70000` - outside the TCP port range |
+| `networkpolicy-null.yaml` | `networkPolicy: null` - a required top-level block |
+| `pdb-min-available-negative.yaml` | `podDisruptionBudget.minAvailable: -1` - a PDB bound is a non-negative integer, the empty string, or a percentage |
+| `pdb-min-available-not-percent.yaml` | `podDisruptionBudget.minAvailable: "half"` - neither an integer nor a `0-100%` string |
+| `pdb-null.yaml` | `podDisruptionBudget: null` - a required top-level block |
+| `rtc-native-null.yaml` | `rtc.native: null` - `native` is a required member of the `rtc` block |
+| `rtc-security-context-removed.yaml` | `rtc.livekit.podSecurityContext: null` - both LiveKit security contexts are required, so nulling one cannot silently render an unhardened pod |
+| `serviceaccount-name-invalid.yaml` | `serviceAccount.name: Bad_Name` - a non-empty name has to be a DNS-1123 subdomain |
+| `serviceaccount-null.yaml` | `serviceAccount: null` - a required top-level block |
 
 ### Template-rejected fixtures - `charts/tuwunel/ci/invalid-render/`
 
@@ -166,6 +183,7 @@ Not every impossible value is a schema question. Rules that span two values belo
 | `backup-scheduled-without-enabled.yaml` | `backup.enabled` | the statefulset template - the sidecar and its crontab volume are gated on `backup.scheduled`, but the ConfigMap they mount belongs to the backups-enabled render |
 | `config-port-mismatch.yaml` | `config.global.port` | the statefulset template - it sets `TUWUNEL_PORT` from `service.port`, so an environment variable would win over the file and the server would listen on a port the values file does not name |
 | `database-path-outside-data.yaml` | `database_path` | the statefulset template - a database path outside `/data` and outside every `extraVolumeMounts` mount would land on the read-only container layer |
+| `extra-labels-managed-by.yaml` | `app.kubernetes.io/managed-by` | the labels helper - a second `managed-by` key would duplicate the label the chart renders on every object and pod template |
 | `extra-labels-reserved.yaml` | `extraLabels` | the labels helper - a reserved key appended after the standard labels would appear twice, and selectors keep the chart's value while parsers keep the user's |
 | `extra-volume-mount-collision.yaml` | `extraVolumeMounts` | the statefulset template - two mounts at the same path cannot coexist, here `/data` |
 | `gateway-hostnames-rendered-too-many.yaml` | `16` | the gateway HTTPRoute template - `server_name` and the delegated domain join the schema-capped extra hostnames, so the union can exceed the 16 a Gateway exposure renders |
@@ -182,7 +200,7 @@ Not every impossible value is a schema question. Rules that span two values belo
 | `rtc-credential-divergence.yaml` | `rtc.jwt.envFromSecret and rtc.livekit.envFromSecret` | the JWT Deployment - the two credential maps have to be the same mapping or every issued token is invalid |
 | `rtc-credentials-missing.yaml` | `LIVEKIT_KEY` | the shared credential helper - RTC enabled with no `LIVEKIT_KEY`/`LIVEKIT_SECRET` anywhere |
 | `rtc-domain-collides-with-homeserver.yaml` | `rtc.domain` | the gateway template - the RTC route and a homeserver route would claim the same hostname with different path sets |
-| `rtc-jwt-port-conflict.yaml` | `LIVEKIT_JWT_PORT` | the JWT Deployment - lk-jwt-service 0.10.0 replaced the old port variable with `LIVEKIT_JWT_BIND` and ignores the old name |
+| `rtc-jwt-port-conflict.yaml` | `LIVEKIT_JWT_PORT` | the JWT Deployment - the old port variable is deprecated but still read, and the chart refuses it because it derives `LIVEKIT_JWT_BIND` and the service refuses to start with both |
 | `rtc-livekit-port-collision.yaml` | `rtc.livekit.config.port` | the livekit service template - the HTTP port and the RTC TCP port cannot be the same number |
 | `rtc-livekit-port-empty.yaml` | `rtc.livekit.config.port` | the livekit service template - one value is the LiveKit container port, the Service port and the backend port of the RTC Ingress and the RTC HTTPRoute, and an empty one renders `port:`/`number:` (null) in all four |
 | `rtc-media-route-without-pod-mode.yaml` | `networkMode=pod` | the udproute template - in hostNetwork mode the media ports are node ports no Service fronts |
@@ -195,6 +213,11 @@ Not every impossible value is a schema question. Rules that span two values belo
 | `server-name-well-known-only-gateway.yaml` | `serverNameWellKnownOnly=true needs config.global.well_known.server` | the gateway HTTPRoute template - the apex route carries the apex alone, so with no delegated domain to hand the rest of the paths to, narrowing it to `/.well-known/matrix` would leave every other path unroutable |
 | `server-name-well-known-only-ingress.yaml` | `serverNameWellKnownOnly=true needs config.global.well_known.server` | the ingress template - the apex rule is the only rule there, so narrowing it to `/.well-known/matrix` would leave every other path unroutable |
 | `well-known-server-with-scheme.yaml` | `config.global.well_known.server must be a bare host:port, not a URL` | the configmap template - the key is written into `config.toml` and served as `m.server`, so a URL is wrong however the release is exposed; the exposure templates refuse it only when they render it as a host field, and this fixture enables neither |
+| `backup-path-inside-data.yaml` | `backup.path` | the statefulset path guard - `/data/db` is not the data mount itself but lies under it; the backup volume would shadow the database and would not survive losing `/data` |
+| `backup-path-trailing-slash.yaml` | `backup.path` | the statefulset path guard - `"/data/"` normalizes to `/data`, so a trailing slash cannot hide the collision with the chart-owned data mount |
+| `gateway-self-delegation-well-known-only.yaml` | `serverNameWellKnownOnly` | the gateway HTTPRoute template - `config.global.well_known.server` normalizes to `server_name`, so the catch-all would keep `/_matrix` on the only host and the narrowing would be a silent no-op; matches the Ingress refusal |
+| `rtc-metrics-port-collision.yaml` | `metrics.serviceMonitor.port` | the livekit config helper - the metrics port equals `rtc.livekit.config.port`, so the LiveKit Service would declare two TCP ports with one number |
+| `rtc-metrics-port-divergence.yaml` | `prometheus.port` | the livekit config helper - `rtc.livekit.config.prometheus.port` differs from `metrics.serviceMonitor.port`; the Service would expose one port while LiveKit listened on another |
 
 ### Adding a fixture
 
@@ -244,7 +267,7 @@ Run these from the repository root. Every one of them is also what CI runs.
 | `python3 hack/docs-check.py` | relative documentation links resolve, heading anchors exist, and every `server_name:` YAML snippet still renders through the chart |
 | `python3 hack/check-secrets.py` | no tracked YAML carries a plaintext Secret, and no tracked `*.sops.yaml` lacks `sops:` metadata |
 | `hack/runtime-check.sh charts/tuwunel` | the real image starts per scenario, the rendered probe exits 0, the readiness URL answers 200, RTC pods start where rendered, and the backup plus restore drill works where the scenario enables backups |
-| `hack/kind-check.sh charts/tuwunel` | the previous release installs and upgrades on a real API server, the headless to NodePort transition is refused, and a fresh NodePort release installs |
+| `hack/kind-check.sh charts/tuwunel` | the previous release installs and upgrades on a real API server, the headless to NodePort transition is refused, and a fresh NodePort release installs. It proves that refusal only: the `loadBalancerClass` guard is upgrade-only and kind cannot create a classed LoadBalancer |
 | the same lint and render loops with Helm 3.22.1 on `PATH` | the chart still renders on the oldest supported Helm line, as `lint-helm3` runs it |
 
 ```console
@@ -277,7 +300,7 @@ Read the output of the two negative loops: they only `echo "unexpectedly accepte
 
 > **Note:** CI pins Helm 4.3.0 for `lint`, `schema`, `runtime`, `kind` and the release packaging, and Helm 3.22.1 for `lint-helm3`; a local Helm can be older, and lint output and template error text can differ between versions. The `env:` block is the reference for what each gate actually runs. The chart declares support for Helm 3.22.1 and newer.
 
-> **Warning:** kubeconform ships no schema for `gateway.networking.k8s.io`, and `-strict` turns a missing schema into a failure, so a Gateway scenario needs the same extra schemas the workflow fetches - `httproute_v1.json`, `udproute_v1.json`, `tcproute_v1.json` from the pinned CRDs-catalog commit, passed as a second `-schema-location` next to `default`. The one-liner above renders the defaults, which carry no Gateway resources.
+> **Warning:** kubeconform ships no schema for `gateway.networking.k8s.io`, and `-strict` turns a missing schema into a failure, so a Gateway scenario needs the same extra schemas the workflow fetches - `httproute_v1.json`, `udproute_v1.json`, `tcproute_v1.json` from the pinned CRDs-catalog commit, passed as a second `-schema-location` next to `default`. The one-liner above renders the defaults, which carry no Gateway resources. `ci/render-only/rtc-metrics-values.yaml` is the other exception: its `monitoring.coreos.com` ServiceMonitor has no schema in the pinned set, so CI skips that fixture in the kubeconform loop while still linting it.
 
 Other useful commands from the same list:
 
@@ -296,7 +319,7 @@ $ helm package charts/tuwunel
 
 | Job | Name | Runs | Protects against |
 |---|---|---|---|
-| `lint` | Lint and validate manifests | `python3 hack/check-secrets.py`; `python3 hack/docs-check.py`; a fixture inventory; the pinned Gateway API and Kubernetes schemas; `helm lint --strict` for the defaults (`--set server_name=matrix.ci.example`), every scenario and every render-only fixture; `helm template` + `kubeconform -strict` for the **default values**, every scenario and every render-only fixture, on each version in `KUBERNETES_VERSIONS`, asserting the resource count and `Skipped: 0`; the render assertions `Service types render an applyable clusterIP`, `Rendered host lists carry no empty entries`, `The server_name host is rendered unless it is excluded`, `The apex serves only the well-known documents when it is narrowed` and `Selectors are immutable and select their own pods`; and a package read-back that `LICENSE`, `icon.svg` and the `icon:` field ship | docs rot and plaintext Secrets; a supported shape the schema now rejects; a non-applyable Service, an invalid host, an excluded apex or a moving selector; a changed kind with no schema; a package that lost its license or icon |
+| `lint` | Lint and validate manifests | `python3 hack/check-secrets.py`; `python3 hack/docs-check.py`; a fixture inventory; the pinned Gateway API and Kubernetes schemas, with the Kubernetes archive cached by schema commit and checksum; `helm lint --strict` for the defaults (`--set server_name=matrix.ci.example`), every scenario and every render-only fixture; `helm template` + `kubeconform -strict` for the **default values**, every scenario and every render-only fixture except `ci/render-only/rtc-metrics-values.yaml`, on each version in `KUBERNETES_VERSIONS`, asserting the resource count and `Skipped: 0`; `rtc-metrics-values.yaml` is rendered and linted but skipped by the kubeconform loop because `monitoring.coreos.com` has no schema in the pinned set; the render assertions `Service types render an applyable clusterIP`, `Rendered host lists carry no empty entries`, `The server_name host is rendered unless it is excluded`, `The apex serves only the well-known documents when it is narrowed` and `Selectors are immutable and select their own pods`; and a package read-back that `LICENSE`, `icon.svg` and the `icon:` field ship | docs rot and plaintext Secrets; a supported shape the schema now rejects; a non-applyable Service, an invalid host, an excluded apex or a moving selector; a changed kind with no schema; a package that lost its license or icon |
 | `lint-helm3` | Helm 3 compatibility | Helm 3.22.1: `helm lint --strict` for the defaults (`--set server_name=matrix.ci.example`), renders every scenario and render-only fixture, and repeats both invalid loops with the same layer checks (schema vs template, `# expect-error:` substring) | a chart that only renders on Helm 4 - the release job packages with Helm 4, and a Helm 3 consumer would otherwise install a release it cannot render. kubeconform and the runtime gate stay on Helm 4 |
 | `schema` | Value schema guardrails | every `ci/invalid/*.yaml` must be refused **by the schema**; every `ci/invalid-render/*.yaml` must be refused **by a template** and name the value in its `# expect-error:` line; every scenario must still render | a weakened `values.schema.json` or a dropped template guard |
 | `runtime` | Runtime smoke test against the real image | checkout, the pinned Helm, then `hack/runtime-check.sh "$CHART_DIR"` (`timeout-minutes: 40`); only `ci/*-values.yaml` scenarios are started | a config value of the wrong TOML type, a readiness path that answers non-200, a LiveKit/JWT payload that no longer starts, and a backup or restore path that does not work - none of them visible to the shape-only jobs |
@@ -306,7 +329,7 @@ $ helm package charts/tuwunel
 
 An RTC scenario's rendered LiveKit and JWT Deployments are started by `runtime` too; a scenario whose render asks for online backups also has its backup sidecar and restore drill driven. See [The runtime check](#the-runtime-check).
 
-Tool pins live in the workflow `env:` block - one pin per tool, no `@latest` anywhere; Dependabot rewrites the action `uses:` SHAs, Renovate watches the image tags and tool versions.
+Tool pins live in the workflow `env:` block - one pin per tool, no `@latest` anywhere; Dependabot rewrites the action `uses:` SHAs, Renovate watches the image tags and tool versions. Renovate's Helm 3 compatibility rule is a `packageRules` entry scoped by `matchCurrentValue: /^3\./` (the kubectl manager keeps its `v` prefix). Renovate has no CI job: validate config edits with `npx --yes --package renovate renovate-config-validator .github/renovate.json`.
 
 | Pin | Value |
 |---|---|
@@ -330,10 +353,38 @@ Tool pins live in the workflow `env:` block - one pin per tool, no `@latest` any
 | `helm/chart-releaser-action` | `92c6b97fa9f664492a2592e0d1d80bc6bf378957` # v1.9.0, used with `install_only: true` |
 | `helm/kind-action` | `ea822c7bf1874f08e5a491df991c228edffc3376` # v1.15.2, `install_only: true` |
 | `sigstore/cosign-installer` | `881c63bd87e38389154debd8331404ce7ca8a3ab` # v4.1.4, installing cosign v3.1.6 |
+| `actions/cache` | `0057852bfaa89a56745cba8c7296529d2fc39830` # v4.3.0, caches the pinned Kubernetes schema archive |
 | `actions/attest-build-provenance` | `4d101475d8b20a2381f78447822ac1eab6504dd8` # v4.2.2 |
 | `aquasecurity/trivy-action` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` # v0.36.0, in the scheduled `security.yaml` |
 
 Bumping `KUBECONFORM_VERSION`, `CRDS_CATALOG_SHA`, `KUBERNETES_SCHEMA_COMMIT` or any schema checksum without updating its `sha256sum -c` partner fails the job before anything is validated; those pins travel together.
+
+The Kubernetes schema tarball is cached with `actions/cache` under a key built from
+`KUBERNETES_SCHEMA_COMMIT` and `KUBERNETES_SCHEMA_SHA256`, so a pin bump misses the cache. A
+restore only saves the download: `sha256sum -c` runs on every run, hit or miss, and the job fails
+before validating anything if the archive does not match the pinned checksum.
+
+### Renovate pin pairs
+
+Renovate proposes the version bumps, but it cannot compute a checksum; bumping one half of a pair
+without the other fails the job at `sha256sum -c`. Every Renovate PR that touches these pins has to
+update the partner by hand:
+
+| Version pin | Hand-updated partner |
+| --- | --- |
+| `KUBECONFORM_VERSION` | `KUBECONFORM_SHA256` |
+| `KUBERNETES_VERSIONS` | `KUBERNETES_SCHEMA_COMMIT` and `KUBERNETES_SCHEMA_SHA256` |
+| `CRDS_CATALOG_SHA` | `HTTPROUTE_SCHEMA_SHA256`, `UDPROUTE_SCHEMA_SHA256` and `TCPROUTE_SCHEMA_SHA256` |
+
+The Helm 3 pin is the one `allowedVersions` rule: it lives in `packageRules`, scoped by
+`matchCurrentValue: /^3\./`, and keeps `helm/helm` below `4.0.0`. The kubectl manager keeps the `v`
+prefix in its captured value. There is no Renovate CI job; validate a config edit by hand with
+
+```console
+$ npx --yes --package renovate renovate-config-validator .github/renovate.json
+```
+
+### Release gating
 
 The five quality gates are ordered by `release-tag`: each of `lint`, `lint-helm3`, `schema`, `runtime` and `kind` declares `needs: [release-tag]` and `if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')`, so a tag with a bad shape fails in seconds and the gates never start, while a pull request or `main` push still runs them (the tag gate is skipped, the `always()` arm lets them through). The `release` job is gated four ways: it runs only on a tag push (`if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')`), `needs: [release-tag, lint, lint-helm3, schema, runtime, kind]`, widens `permissions` (the workflow default is `contents: read`), and `concurrency: chart-release` serialises releases across refs - two tags pushed close together would otherwise race on the same branch. The workflow keeps its own group (`${{ github.workflow }}-${{ github.ref }}`, cancelling in progress only for pull requests).
 
@@ -348,7 +399,7 @@ The five quality gates are ordered by `release-tag`: each of `lint`, `lint-helm3
 | Selector allowlist | `lint`, `python3 hack/selector-check.py <render> [label]` | no workload or Service selector carries `helm.sh/chart`, `app.kubernetes.io/version` or `app.kubernetes.io/managed-by`; both `matchLabels` and `matchExpressions[].key` are inspected (including a CronJob's `spec.jobTemplate.spec.selector` and a ReplicationController's map). Every workload's pod template carries the pairs its selector asks for, and every Service selector must be satisfied by a workload of its own `app.kubernetes.io/component`, so another component's pods cannot mask it. Exits 1 on the first finding, 2 on a render with no workload or Service; `--self-test` runs the synthetic verdicts |
 | Kind gate | `kind`, `hack/kind-check.sh` | a real API server: previous release install and upgrade, the immutable headless to NodePort refusal, fresh NodePort install |
 | Image scan | `.github/workflows/security.yaml`, Mondays 06:17 UTC and `workflow_dispatch` | the exact images pinned in `values.yaml` (tuwunel, `dibi/envsubst`, busybox, `lk-jwt-service`, `livekit-server`), failing on fixable CRITICAL/HIGH findings. Read-only: no SARIF upload |
-| Dependency automation | Dependabot weekly (grouped `uses:` SHAs) plus Renovate (`custom.regex` for the image tags and tool versions) | action SHAs stay fresh; image tags and pinned tool versions get proposed bumps without a second hand-edited list |
+| Dependency automation | Dependabot weekly (grouped `uses:` SHAs) plus Renovate (`custom.regex` for the image tags and tool versions) | action SHAs stay fresh; image tags and pinned tool versions get proposed bumps without a second hand-edited list. Renovate has no CI job: validate its config manually with `npx --yes --package renovate renovate-config-validator .github/renovate.json` |
 
 The secret gate scans tracked files only. An ignored file such as `.tmp/*.sops.yaml` is invisible to it, and a plaintext Secret there is not caught by any pipeline - **the user must move it out of `.tmp` or encrypt it**; the gate is not a substitute for that action.
 
@@ -361,7 +412,7 @@ The chart ships opt-in hardening objects; none changes the server's own behaviou
 | ServiceAccount | `create: true`, `automountServiceAccountToken: false` | an identity with no RBAC and no API token; it points the StatefulSet, both RTC Deployments and the `helm test` pod at the account |
 | PodDisruptionBudget | `enabled: false` | an opt-in PDB with one bound (`minAvailable` or `maxUnavailable`); both at once is a render failure |
 | NetworkPolicy | `enabled: false` | opt-in raw ingress/egress rules; refused with `rtc.livekit.networkMode: hostNetwork`, because a CNI policy does not govern host-network pods |
-| ServiceMonitor | `metrics.serviceMonitor.enabled: false` | opt-in LiveKit only; the chart renders no homeserver metrics because tuwunel exposes no supported Prometheus endpoint |
+| ServiceMonitor | `metrics.serviceMonitor.enabled: false` | opt-in LiveKit only; `metrics.serviceMonitor.port` drives the injected `prometheus.port` and the LiveKit `metrics` container/Service port, and enabling it rolls the RTC pod. The chart renders no homeserver metrics because tuwunel exposes no supported Prometheus endpoint |
 | Image pull secrets / priority class | `[]` / `""` | carried on every pod spec the chart creates when set (the RTC Deployments have no priority class) |
 
 The chart renders **no autoscaler**: no HPA and no VPA. Upstream tuwunel does not support horizontal scalability, so `replicas` is fixed at `1` on the StatefulSet and on both RTC Deployments, and two writers on one RocksDB directory risk quiet data corruption. **Single replica is the contract**, not a default to tune; the release notes warn about scaling the StatefulSet, and no value makes it multiply. High availability is out of scope for the same reason.
@@ -379,7 +430,13 @@ The chart renders **no autoscaler**: no HPA and no VPA. Upstream tuwunel does no
 7. for a config that asks for online backups (`database_backup_path` together with `admin_signal_execute`), drives the backup path the render describes: when the rendered schedule can fire inside a 90-second window it starts the *rendered* sidecar — the manifest's own image, command, args, user and capabilities, with the crontab ConfigMap projected into its spool — and lets `crond` fire the job on its own; a schedule that cannot (say `0 3 * * *`) falls back to running the crontab's command once in the server's PID namespace, and prints why. Either path has to leave a `meta/` entry under `backup.path`;
 8. once that repository exists, runs the documented restore drill on it: the same rendered image, entrypoint, user, env and config, the backup volume read-write, and a *fresh* database path in place of the live tmpfs. The one-shot server has to exit 0 and log `Restored database backup`, then a normal server starts on the restored files and has to pass the rendered probe and readiness URL. A scenario without backups never enters this leg.
 
-The rule that matters when you change a manifest: it reads images, env names, paths, probes and the readiness URL out of the render, and hardcodes none of them. If the script needs to know something the manifests do not say, that is a bug in the manifests. When the render stops naming something, the script fails with an explicit message instead of guessing:
+The rule that matters when you change a manifest: it reads images, env names, paths, probes and the
+readiness URL out of the render. Four values are fixed in the script rather than read: the env names
+`LIVEKIT_KEY`/`LIVEKIT_SECRET` whose rendered refs it fakes with non-empty placeholders, `/data/db`
+as the fallback when the render names no database path, and `busybox:1.37` as the fallback image for
+the crontab's manual signal. Everything else comes from the manifests. If the script needs to know
+something the manifests do not say, that is a bug in the manifests. When the render stops naming
+something, the script fails with an explicit message instead of guessing:
 
 | Message | Cause |
 |---|---|
@@ -425,12 +482,12 @@ afterwards.
 | numeric components | `0` or a decimal without a leading zero (`1`, `10`, not `01`) | the same, in the version and in `rc.<n>` |
 | tag | `v2.1.0` | `v2.1.0-rc.1` |
 | CHANGELOG section | `## [2.1.0]` | `## [2.1.0]` - the version it is a candidate of |
-| GitHub release | normal, "Latest" | `--prerelease`, never "Latest" |
+| GitHub release | normal; marked "Latest" only when its version is >= the newest non-RC `v*` tag, otherwise `--latest=false` plus a `::warning::` backfill notice | `--prerelease --latest=false`, never "Latest" |
 
 1. Write the section the release body comes from: `## [<version>]` in `CHANGELOG.md`, once per version and before the first tag of it. A candidate reuses the section of the version it is a candidate of, so `2.1.0-rc.1` publishes `## [2.1.0]`; the heading date is the day the section was opened.
 2. Cut the tag with `hack/release.sh <version>` - the only thing that creates one. It refuses a version that is neither shape, a numeric component with a leading zero (`01` - `helm package --version` would refuse it, so the tag script does first), a missing CHANGELOG section (it runs `hack/release-notes.sh` as the check), a dirty working tree, a `HEAD` that is not the tip of `origin/main`, and a tag that already exists locally or on `origin`. The tag names the commit below the release job's own record commits, never the `chore(release): record <tag> [skip ci]` tip: a skip token makes GitHub create no run at all for a push, and a tag push is a push, so a tag on that tip would release nothing - 0 runs for the tag ref, no failure, no release, which is what tag `release-2.2.0` hit before it was re-cut one commit lower. The script prints `stepping past <sha> (<subject>)` for each record commit it walks back over, so the tag names the tree the release was cut from (which is also why a stable release of a candidate is identical to the candidate), and it refuses a commit whose skip token is there for any other reason (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, a `skip-checks:` trailer) rather than step over it, since that would leave its content out of the release. `hack/release.sh --check <version>` - the form the `release-tag` job runs - is unaffected: it validates only, printing the `version`, `channel`, `section` and `tag` it resolved, with no walk-back and no tag.
 3. Pushing the tag starts the run. `release-tag` resolves it through the same script and refuses a tag that is not an ancestor of `origin/main`; all five quality gates (`lint`, `lint-helm3`, `schema`, `runtime`, `kind`) run and gate the release. On a pull request or `main` push the tag gate is skipped and those five still run; nothing is published.
-4. The `release` job packages the tagged tree with `helm package --version` - the tag carries the version, and the tree still records the *previous* release because the recording commit lands only afterwards - then reads the package back to prove its `Chart.yaml` carries that version, and creates the GitHub release with `gh release create`: the body is the `## [<version>]` section from `hack/release-notes.sh "$VERSION" "$SECTION"`, the uploaded asset is the package this job built, and the track decides the flag - `--prerelease --latest=false` for a candidate, `--latest` for a stable release. The same `.tgz` is signed first: `cosign sign-blob --bundle <package>.sigstore.json` uses the workflow's OIDC identity (keyless Fulcio, no private key to store or rotate), `actions/attest-build-provenance` records its build provenance, and the bundle is uploaded next to the package as a release asset. The release has to be *born* with that flag: `cr` cannot create a pre-release, and a candidate that exists unflagged, even for the seconds between two steps, is one consumers see as stable. A re-run after a failed step finds the release and edits it (re-uploading the asset with `--clobber`), so the step is idempotent.
+4. The `release` job packages the tagged tree with `helm package --version` - the tag carries the version, and the tree still records the *previous* release because the recording commit lands only afterwards - then reads the package back to prove its `Chart.yaml` carries that version, and creates the GitHub release with `gh release create`: the body is the `## [<version>]` section from `hack/release-notes.sh "$VERSION" "$SECTION"`, the uploaded asset is the package this job built, and the track decides the flag - `--prerelease --latest=false` for a candidate; a stable release asks `hack/release-latest.sh`, which prints `--latest` when the version is >= the newest non-RC `v*` tag and `--latest=false` with a `::warning::` for a backfill, using `hack/semver-compare.py` for the precedence decision. The same computed flag is used for `gh release create` and for a `gh release edit` on a re-run, so a backfill cannot flip Latest back. The same `.tgz` is signed first: `cosign sign-blob --bundle <package>.sigstore.json` uses the workflow's OIDC identity (keyless Fulcio, no private key to store or rotate), `actions/attest-build-provenance` records its build provenance, and the bundle is uploaded next to the package as a release asset. The release has to be *born* with that flag: `cr` cannot create a pre-release, and a candidate that exists unflagged, even for the seconds between two steps, is one consumers see as stable. A re-run after a failed step finds the release and edits it (re-uploading the asset with `--clobber`), so the step is idempotent.
 5. `cr index --release-name-template 'v{{ .Version }}' --push` rewrites `index.yaml` on the `gh-pages` branch (which holds `.nojekyll` and `index.yaml` only): it looks the release up by that tag, reads it and its asset back out of GitHub and writes the entry that points at `releases/download/<tag>/<package>`. `concurrency: chart-release` serialises releases, and `main` never moves backwards - a release cut from an older commit publishes and leaves the branch alone.
 6. The packaged chart is pushed to GHCR as an OCI artifact (`helm push` to `oci://ghcr.io/<owner>/charts`, with `packages: write` on the job): the same `.tgz` the release asset came from, so `helm install oci://ghcr.io/arsolitt/charts/tuwunel --version <version>` works next to the repository index. The push output's manifest digest is parsed out, and `cosign sign` signs that immutable digest, so the OCI artifact carries the same keyless signature as the release asset. GHCR creates the package private on its first push; it is flipped public once (a repo setting, not a per-push concern).
 7. The last step commits the released version to `main` as `chore(release): record <tag> [skip ci]`, writing `version` into `charts/tuwunel/Chart.yaml`. The decision to write is SemVer precedence, not the core version alone: `python3 hack/semver-compare.py <current> <released>` exits 0 when `current >= released`, and the step then warns and leaves `main` alone - so recording an RC over the stable line, or an older RC over a newer one, never happens (`2.2.4` beats `2.2.4-rc.2`, which beats `2.2.4-rc.1`). A push made with `GITHUB_TOKEN` starts no run by itself, and `[skip ci]` keeps the commit out of a pipeline if that ever changes - and it is why the tip a maintainer finds after a release is exactly the commit a tag must not name (step 2). If `main` moves between the checkout and the push, the commit is rebased onto `origin/main` and retried up to three times (never force-pushed); a conflict is reported instead of dropped.
@@ -508,10 +565,10 @@ If a new value renders a kind that no earlier render produced, the `lint` job fa
 | Security contexts | Pod-level on every workload: `runAsNonRoot: true`, `runAsUser`/`runAsGroup`, `seccompProfile: RuntimeDefault` (LiveKit is the exception - only the seccomp profile); every container adds `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]` |
 | `values.yaml` style | `##` for section headers, `#` for inline comments, `enabled: false` for optional features |
 | Env vars | three patterns: plain `{{- range $key, $val := .Values.env }}`, secret form `secretName/key` via `name: {{ (split "/" $val)._0 }}`, and raw sections via `{{- with .Values.envRaw }}{{- toYaml . \| nindent 12 }}{{- end }}` |
-| Pins | Nothing uses `@latest`: the workflow `env:` block pins Helm 4.3.0 and 3.22.1, kind/kubectl, kubeconform (+ sha256), the Kubernetes schema commit (+ sha256) and versions, the Gateway CRDs-catalog commit (+ per-kind sha256), and the `cr` binary; action `uses:` are commit SHAs with a version comment. Dependabot bumps the action SHAs, Renovate the image tags and tool versions |
+| Pins | Nothing uses `@latest`: the workflow `env:` block pins Helm 4.3.0 and 3.22.1, kind/kubectl, kubeconform (+ sha256), the Kubernetes schema commit (+ sha256) and versions, the Gateway CRDs-catalog commit (+ per-kind sha256), and the `cr` binary; `actions/cache` is pinned at `0057852bfaa89a56745cba8c7296529d2fc39830` (`v4.3.0`), and the schema tarball cache key includes the commit and checksum. Action `uses:` are commit SHAs with a version comment. Dependabot bumps the action SHAs; Renovate the image tags and tool versions, but every checksum partner is hand-updated. Renovate's config validator is run manually - there is no CI job for it |
 | Version and tags | the tag carries the version: `hack/release.sh <version>` creates it, and the release job records it in `charts/tuwunel/Chart.yaml` on `main` afterwards; `appVersion` is updated in a pull request when the application version changes |
 | Documentation | the repository's prose is English - `values.yaml` comments, `charts/tuwunel/README.md`, `CHANGELOG.md`, `ci/` fixture header comments - and every fixture header explains why the fixture exists |
 
-The pull request template asks for what changed, how it was verified, and a six-item checklist: lint passes, every scenario renders, `hack/runtime-check.sh` passes, new or changed values are covered by `values.schema.json` and the chart README tables, nothing under `ci/invalid/` became acceptable to the schema, and `CHANGELOG.md` carries the section for the version the change ships in. CI additionally enforces the docs, secret, selector, Helm 3 and kind gates regardless of the checklist. `.github/CODEOWNERS` assigns every path to one owner; Dependabot opens weekly grouped action updates, and Renovate proposes the image-tag and tool-version bumps.
+The pull request template asks for what changed, how it was verified, and a six-item checklist: lint passes, every scenario renders, `hack/runtime-check.sh` passes, new or changed values are covered by `values.schema.json` and the chart README tables, nothing under `ci/invalid/` became acceptable to the schema, and `CHANGELOG.md` carries the section for the version the change ships in. CI additionally enforces the docs, secret, selector, Helm 3 and kind gates regardless of the checklist. `.github/CODEOWNERS` assigns every path to one owner; Dependabot opens weekly grouped action updates, and Renovate proposes the image-tag and tool-version bumps; its pin pairs and manual validator are covered in [Renovate pin pairs](#renovate-pin-pairs).
 
 Related pages: [Upgrading](./upgrade.md) for what a published version change means to consumers, [Troubleshooting](./troubleshooting.md) for reading the render refusals and runtime failures, and [Installing the chart](./installation.md) for the consumer side of the published chart.

@@ -8,7 +8,8 @@
 #
 #   lint         renders the chart defaults and every ci/*-values.yaml scenario
 #                plus every ci/render-only/*.yaml fixture, and validates each
-#                render against the Kubernetes schemas, plus the Gateway API
+#                render against the Kubernetes schemas (except the ServiceMonitor
+#                fixture, which has no public schema), plus the Gateway API
 #                kinds the chart can render (kubeconform ships none of that
 #                group's schemas; they come from a pinned catalog commit). It
 #                also gates documentation links/anchors/values snippets and
@@ -702,7 +703,7 @@ jobs:
             echo "### Lint gate"
             echo ""
             echo "- scenario fixtures: ${#scenarios[@]} (rendered and schema-validated)"
-            echo "- render-only fixtures: ${#render_only[@]} (rendered and schema-validated, never started)"
+            echo "- render-only fixtures: ${#render_only[@]} (rendered; schema-validated except the ServiceMonitor fixture, never started)"
             echo "- invalid fixtures: ${#invalid[@]} (must be refused by values.schema.json)"
             echo "- invalid-render fixtures: ${#invalid_render[@]} (must be refused by a template)"
             echo "- Helm 3.22.1 compatibility is the \`lint-helm3\` job"

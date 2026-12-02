@@ -134,10 +134,13 @@ The same render of `rtc.domain: "rtc.ci.example:8448"`, `"RTC.ci.example"` or `"
 | `hostNetwork` (default) | the IP of the node the LiveKit pod lands on |
 | `pod` | the Service address (a `LoadBalancer`/`NodePort` address), not a node |
 
-The domain is also not allowed to be a homeserver host. When the RTC Gateway route is enabled, the
-chart compares the normalised `rtc.domain` with `server_name`, the delegated domain
-(`config.global.well_known.server`) and every `gateway.hostnames` entry; a match fails the render
-rather than attaching two path sets to one listener host:
+The domain is also not allowed to be a homeserver host. When the RTC Gateway route and the
+homeserver Gateway routes both render, the chart compares the normalised `rtc.domain` only with the
+hosts those routes actually carry: `server_name` when `includeServerName` emits it, the delegated
+domain (`config.global.well_known.server`) when it is set, and every `gateway.hostnames` entry. An
+excluded `server_name` reaches no hostname and is not compared, so an IP literal (a legal Matrix
+name, not a DNS host) is fine there. A match fails the render rather than attaching two path sets
+to one listener host:
 
 ```text
 rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own
@@ -359,16 +362,17 @@ Four values fall back rather than being derived: `rtc.ingress.class` falls back 
 
 > **Warning:** overriding `rtc.jwt.env.LIVEKIT_JWT_BIND` does not move anything else. The container port, the JWT Service port, the probe port, the Ingress/HTTPRoute backend port and the derived webhook URL all stay `8080`, so the service would listen on a port nothing routes to.
 
-> **Warning:** `LIVEKIT_JWT_PORT` is refused as a values key. `lk-jwt-service` 0.10.0 replaced it with
-> `LIVEKIT_JWT_BIND`, and the template fails rather than render a variable the image ignores:
+> **Warning:** `LIVEKIT_JWT_PORT` is deprecated but still read by `lk-jwt-service` 0.10.0; it still
+> sets the listen port. The chart derives `LIVEKIT_JWT_BIND` and refuses a render that also sets the
+> old name, because the service refuses to start with both present:
 >
 > ```text
-> LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example ":8080")
+> LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)
 > ```
 >
-> The `envRaw` form has the same refusal with a shorter message naming `rtc.jwt.envRaw`. Note that
-> the bind still has to stay `:8080` for the routing reasons above; the variable is not a way to
-> move the port.
+> The `envRaw` form has the same refusal with `rtc.jwt.envRaw` in place of `rtc.jwt.env/rtc.jwt.envRaw`.
+> Note that the bind still has to stay `:8080` for the routing reasons above; the variable is not a
+> way to move the port.
 
 The full list of derivations, with the same wording the packaged chart ships, is in the [chart README § What the chart derives](../charts/tuwunel/README.md#what-the-chart-derives).
 
@@ -538,7 +542,7 @@ The values this page uses, with their defaults from `charts/tuwunel/values.yaml`
 | `rtc.livekit.podSecurityContext` | non-root with `runAsUser`/`runAsGroup: 1000` and `seccompProfile: RuntimeDefault` | overridden for a privileged-port TURN listener; breaks `restricted` |
 | `rtc.livekit.securityContext` | `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` | applied to both LiveKit containers |
 | `imagePullSecrets` | `[]` | top-level value; covers the StatefulSet, both RTC Deployments and the `helm test` pod |
-| `metrics.serviceMonitor.*` | disabled | scrapes LiveKit only; needs `rtc.enabled` and the Prometheus Operator CRDs |
+| `metrics.serviceMonitor.*` | disabled | scrapes LiveKit only; needs `rtc.enabled` and the Prometheus Operator CRDs. `port` (default `6789`) is injected as `rtc.livekit.config.prometheus.port`, exposed as the LiveKit container/Service port `metrics`, and enabling it rolls the RTC pod |
 | `rtc.livekit.networkMode` | `hostNetwork` | enum: `hostNetwork`, `pod` |
 | `rtc.livekit.env` / `.envRaw` / `.envFromSecret` | `{}` / `[]` / `{}` | applied to the config-processor init container only; `rtc.livekit.envFromSecret` is also the fallback source for the native credentials |
 | `rtc.livekit.service.type` | `ClusterIP` | `ClusterIP`, `NodePort`, `LoadBalancer` |
@@ -582,7 +586,7 @@ Messages in this table are verbatim from `helm template`: schema rejections abor
 | `rtc.native.envFromSecret ({"LIVEKIT_KEY":"livekit-native/LIVEKIT_KEY","LIVEKIT_SECRET":"livekit-native/LIVEKIT_SECRET"}) and rtc.livekit.envFromSecret ({"LIVEKIT_KEY":"livekit-media/LIVEKIT_KEY","LIVEKIT_SECRET":"livekit-media/LIVEKIT_SECRET"}) disagree: both RTC pods read one credential map, so set the same LIVEKIT_KEY/LIVEKIT_SECRET in both or in the one that is enabled` | Both maps are set to different secret/key references | The two maps the message prints | Make them identical, or set only the one the enabled token source reads |
 | `rtc.jwt.envFromSecret and rtc.livekit.envFromSecret must be the same mapping, but they differ ({"LIVEKIT_KEY":"livekit-jwt/LIVEKIT_KEY","LIVEKIT_SECRET":"livekit-jwt/LIVEKIT_SECRET"} vs {"LIVEKIT_KEY":"livekit-media/LIVEKIT_KEY","LIVEKIT_SECRET":"livekit-media/LIVEKIT_SECRET"}): both RTC pods read one LIVEKIT_KEY/LIVEKIT_SECRET, so set both to the same secret/key references` | The JWT service's map differs from the resolved LiveKit map | The two maps the message prints | Use the resolved map for both pods, or drop `rtc.jwt.envFromSecret` and let the key pair come from `rtc.jwt.env` |
 | `rtc.jwt.envFromSecret is empty and rtc.jwt.env/rtc.jwt.envRaw do not set both LIVEKIT_KEY and LIVEKIT_SECRET: without the LiveKit key pair the JWT service cannot sign any token, so set rtc.jwt.envFromSecret to the same map as rtc.livekit.envFromSecret or set both variables in rtc.jwt.env` | The JWT service has no credential map and no literal key pair | `rtc.jwt.envFromSecret`, `rtc.jwt.env`, `rtc.jwt.envRaw` | Set the map, or both variables in `rtc.jwt.env` |
-| `LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example ":8080")` (`rtc.jwt.envRaw` has its own shorter variant) | A pre-0.10.0 values file still sets `LIVEKIT_JWT_PORT` | Which of `rtc.jwt.env`/`envRaw` carries the key | Delete the variable; never move the bind away from `:8080` (see [What the chart derives](#what-the-chart-derives)) |
+| `LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)` (the `envRaw` variant names `rtc.jwt.envRaw`) | A pre-0.10.0 values file still sets `LIVEKIT_JWT_PORT`; the variable still works, but the service refuses to start when the derived bind is present too | Which of `rtc.jwt.env`/`envRaw` carries the key | Delete the variable; never move the bind away from `:8080` (see [What the chart derives](#what-the-chart-derives)) |
 | Calls work on Element Call 0.29+ but never connect on older clients | Native minting is on and the client cannot use MSC4195 | `rtc.native.enabled` in the values, and the client version | Leave `rtc.native.enabled: false` for those clients and run the JWT service instead (older clients still get no media from native callers) |
 | `/rtc/transports` answers 401 anonymously | The RTC discovery endpoints require an access token in 2.1.0 | The same request with `Authorization` | Query it with a bearer token, or use `/_tuwunel/server_version` for health checks |
 | `rtc.livekit.gateway.udpRoute needs rtc.livekit.networkMode=pod (it is "hostNetwork"): with hostNetwork the media ports are node ports, and the Service exposes rtc-udp only in pod mode` (`tcpRoute` says `rtc-tcp`) | A media route was enabled while `networkMode` was left at its `hostNetwork` default | Set `rtc.livekit.networkMode: pod`, or drop the media routes and open the node ports |
@@ -592,7 +596,7 @@ Messages in this table are verbatim from `helm template`: schema rejections abor
 | `rtc.livekit.config.rtc.tcp_port 7881 lies inside rtc.livekit.config.rtc.port_range_start/end 7881-7890: LiveKit would bind the same number as its RTC TCP port and as a UDP media port; move the range or the TCP port` | The TCP port falls inside the UDP range | Move the range or the TCP port so they do not overlap |
 | `rtc.livekit.config.rtc.port_range_start and rtc.livekit.config.rtc.port_range_end go together: set both halves of the UDP media range, or neither` | Only one range key is set in `hostNetwork` mode | Set both or neither (the chart default sets both) |
 | `rtc.livekit.config.port: "70000" is outside the valid port range 1-65535, and it is rendered verbatim as the LiveKit container port, the port of ci-tuwunel-livekit and the backend port of the RTC Ingress and the RTC HTTPRoute` (the `tcp_port`/`udp_port` variants name their own keys) | A port value is outside 1–65535 | Use a number in range; a numeric but out-of-range value never reaches the API server |
-| `rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own` | `rtc.domain` equals `server_name`, the delegated domain or a `gateway.hostnames` entry while `rtc.gateway.enabled` is on | Give the RTC host its own name |
+| `rtc.domain "matrix.ci.example" collides with the homeserver exposure host server_name (matrix.ci.example): the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own` | `rtc.domain` equals a host the homeserver Gateway routes actually render — `server_name` while `includeServerName` emits it, the delegated domain, or a `gateway.hostnames` entry — while `rtc.gateway.enabled` is on. An excluded `server_name` is not compared | Give the RTC host its own name |
 | `rtc.livekit.gateway.udpRoute needs rtc.livekit.config.rtc.udp_port: the Service exposes no rtc-udp port without it` (`tcpRoute` names `rtc.livekit.config.rtc.tcp_port`) | A media route without its port | Set the port the route targets |
 | `rtc.livekit.gateway.udpRoute needs parentRefs: set rtc.livekit.gateway.parentRefs, or gateway.parentRefs to share the homeserver's` | Media routes only fall back to `gateway.parentRefs` — a list set under `rtc.gateway.parentRefs` is not inherited | Set `rtc.livekit.gateway.parentRefs` or `gateway.parentRefs` |
 | `rtc.gateway.enabled needs parentRefs: set rtc.gateway.parentRefs, or gateway.parentRefs to share the homeserver's` | RTC HTTPRoute enabled with no parentRefs anywhere | Set one of the two lists; `gateway.enabled` is not required |

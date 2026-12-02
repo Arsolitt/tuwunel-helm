@@ -111,7 +111,7 @@ Objects that only appear when the matching block is enabled:
 | UDPRoute / TCPRoute | `<fullname>-livekit-udp` / `<fullname>-livekit-tcp` | `rtc.livekit.networkMode: pod` with `rtc.livekit.gateway.udpRoute` / `rtc.livekit.gateway.tcpRoute` |
 | PodDisruptionBudget | `<fullname>` | `podDisruptionBudget.enabled: true` with exactly one of `minAvailable`/`maxUnavailable` |
 | NetworkPolicy | `<fullname>` | `networkPolicy.enabled: true` (refused with `rtc.livekit.networkMode: hostNetwork`) |
-| ServiceMonitor | `<fullname>-livekit` | `metrics.serviceMonitor.enabled: true` and `rtc.enabled: true` |
+| ServiceMonitor | `<fullname>-livekit` | `metrics.serviceMonitor.enabled: true` and `rtc.enabled: true`; scrapes the LiveKit `metrics` port at `/metrics` (the homeserver has no Prometheus endpoint) |
 
 There is deliberately no other controller surface: no CronJob (scheduled backups are a sidecar container in the same pod driven by the crontab ConfigMap), no operator, no CRDs, and no Gateway/GatewayClass. The StatefulSet always runs exactly one replica — `spec.replicas: 1` is hardcoded and there is no `replicaCount` value.
 
@@ -182,7 +182,7 @@ Beyond those, the chart derives the server's environment contract itself — you
 | `TUWUNEL_DATABASE_PATH` | `/data/db` |
 | `TUWUNEL_PORT` | `service.port` |
 | `TUWUNEL_ADDRESS` | `config.global.address` |
-| `TOKIO_WORKER_THREADS`, `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` | the CPU limit (default `1`) |
+| `TOKIO_WORKER_THREADS`, `TUWUNEL_ROCKSDB_PARALLELISM_THREADS` | the CPU limit, rounded up to whole cores (`m` is the only millicore form; `1500m` yields two threads and `0.5` yields one). With no `cpu` key under `resources.limits`, neither variable is rendered |
 
 > **Note:** `persistence.data.enabled: false` replaces the claim with an `emptyDir` and prints no warning. The install looks healthy, but the database and local media disappear when the pod is recreated. Use it only for throwaway clusters.
 
