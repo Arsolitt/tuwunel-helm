@@ -1,0 +1,27 @@
+# MUST fail the render (not the schema): metrics.serviceMonitor.port is 7880,
+# the default rtc.livekit.config.port. The chart would render two TCP ports with
+# the same number on the LiveKit Service and LiveKit would bind its HTTP and
+# Prometheus listeners to one port. The livekitConfig helper refuses the
+# collision and names all three values.
+#
+# expect-error: metrics.serviceMonitor.port
+server_name: matrix.ci.example
+
+rtc:
+  enabled: true
+  domain: rtc.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+metrics:
+  serviceMonitor:
+    enabled: true
+    port: 7880

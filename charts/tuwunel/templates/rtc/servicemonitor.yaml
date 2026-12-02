@@ -17,7 +17,7 @@ spec:
       {{- include "tuwunel.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: rtc-livekit
   endpoints:
-    - port: http
+    - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}

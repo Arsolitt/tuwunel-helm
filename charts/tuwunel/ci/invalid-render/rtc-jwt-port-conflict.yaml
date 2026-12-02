@@ -1,8 +1,9 @@
-# MUST fail the render: LIVEKIT_JWT_PORT was lk-jwt-service 0.7.0's port
-# variable. 0.10.0 replaced it with LIVEKIT_JWT_BIND and ignores the old name,
-# so a release that still sets it would silently listen on the default address
-# instead of the configured one. The template refuses it and names the
-# replacement; both credential maps are valid so only the port triggers it.
+# MUST fail the render: LIVEKIT_JWT_PORT is deprecated in lk-jwt-service
+# 0.10.0 - it still sets the port, but the chart sets LIVEKIT_JWT_BIND and the
+# service refuses to start when both are present. A release that still sets it
+# would break the JWT pod instead of listening on the configured address. The
+# template refuses it and names the replacement; both credential maps are valid
+# so only the port triggers it.
 #
 # expect-error: LIVEKIT_JWT_PORT
 server_name: matrix.ci.example

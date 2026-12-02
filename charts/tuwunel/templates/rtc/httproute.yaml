@@ -9,12 +9,20 @@
        the RTC paths (the JWT endpoints, LiveKit) and the homeserver's catch-all
        would be attached to different routes for the same listener host, and the
        controller would pick one. The value is normalised the same way every
-       other host field is, so a port on either side cannot hide the collision. */}}
+       other host field is, so a port on either side cannot hide the collision.
+       Only hosts the homeserver routes actually render count: the guard runs
+       only with the Gateway enabled, server_name is compared only when
+       includeServerName emits it (an excluded IP literal is legal and reaches
+       no host field), and the delegated host and gateway.hostnames are compared
+       when they supply a hostname. */}}
 {{- $rtcDomain := include "tuwunel.host" (dict "value" .Values.rtc.domain "label" "rtc.domain" "allowWildcard" false) -}}
+{{- if .Values.gateway.enabled -}}
 {{- $collisions := list -}}
+{{- if .Values.includeServerName -}}
 {{- $serverNameHost := include "tuwunel.host" (dict "value" .Values.server_name "label" "server_name" "allowWildcard" false) -}}
 {{- if eq $rtcDomain $serverNameHost -}}
 {{- $collisions = append $collisions (printf "server_name (%s)" $serverNameHost) -}}
+{{- end -}}
 {{- end -}}
 {{- $wellKnown := (get (get .Values.config "global" | default dict) "well_known" | default dict) -}}
 {{- $delegated := get $wellKnown "server" -}}
@@ -32,6 +40,7 @@
 {{- end -}}
 {{- if $collisions -}}
 {{- fail (printf "rtc.domain %q collides with the homeserver exposure host %s: the RTC HTTPRoute would claim a hostname the homeserver routes already serve, and the two path sets would compete for it; give the RTC gateway a hostname of its own" $rtcDomain (join ", " $collisions)) -}}
+{{- end -}}
 {{- end -}}
 {{- /* The same path set the RTC Ingress routes: the JWT service owns these
        endpoints, everything else on the host is the LiveKit server. */}}

@@ -3,17 +3,19 @@
      that affects 0.7.0) and needs LIVEKIT_FULL_ACCESS_HOMESERVERS (it used to
      default to "*") or it fails every token request, so the three derived keys
      below come from the chart's own values and are only left alone when the
-     user set them explicitly. LIVEKIT_JWT_BIND replaced LIVEKIT_JWT_PORT; the
-     old variable is refused below instead of silently doing nothing. */}}
+     user set them explicitly. LIVEKIT_JWT_PORT is deprecated in
+     lk-jwt-service 0.10.0: it still sets the port, but the chart sets
+     LIVEKIT_JWT_BIND and the service refuses to start when both are present,
+     so the deprecated variable is refused below instead of breaking the pod. */}}
 {{- $rawEnv := .Values.rtc.jwt.env }}
 {{- $env := deepCopy $rawEnv }}
 {{- $envFromSecret := default (dict) .Values.rtc.jwt.envFromSecret }}
 {{- $envRawYaml := toYaml (default (list) .Values.rtc.jwt.envRaw) }}
 {{- if hasKey $env "LIVEKIT_JWT_PORT" }}
-  {{- fail "LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example \":8080\")" }}
+  {{- fail "LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.env/rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)" }}
 {{- end }}
 {{- if contains "LIVEKIT_JWT_PORT" $envRawYaml }}
-  {{- fail "LIVEKIT_JWT_PORT is no longer read by lk-jwt-service 0.10.0: it replaced the port variable with LIVEKIT_JWT_BIND, so remove LIVEKIT_JWT_PORT from rtc.jwt.envRaw and set LIVEKIT_JWT_BIND instead (for example \":8080\")" }}
+  {{- fail "LIVEKIT_JWT_PORT is deprecated in lk-jwt-service 0.10.0 and still sets the listen port, but the chart sets LIVEKIT_JWT_BIND and the service refuses to start when both are present: remove LIVEKIT_JWT_PORT from rtc.jwt.envRaw and leave LIVEKIT_JWT_BIND to the chart (or set it explicitly)" }}
 {{- end }}
 {{- if $envFromSecret }}
   {{- /* The JWT service signs tokens with the same key pair LiveKit validates

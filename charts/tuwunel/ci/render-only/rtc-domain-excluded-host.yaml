@@ -1,0 +1,31 @@
+# Render-only: the RTC route claims rtc.domain, which happens to equal
+# server_name, but gateway.enabled is false and includeServerName is false, so
+# the homeserver emits no route for that host. The RTC HTTPRoute still renders
+# through its own parentRefs, and there is nothing to collide with. The
+# collision guard must compare only hosts the homeserver routes render, so this
+# release must not fail.
+server_name: matrix.ci.example
+
+includeServerName: false
+
+gateway:
+  enabled: false
+
+rtc:
+  enabled: true
+  domain: matrix.ci.example
+
+  jwt:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  livekit:
+    envFromSecret:
+      LIVEKIT_KEY: livekit-secrets/LIVEKIT_KEY
+      LIVEKIT_SECRET: livekit-secrets/LIVEKIT_SECRET
+
+  gateway:
+    enabled: true
+    parentRefs:
+      - name: eg

@@ -127,6 +127,12 @@ spec:
       port: {{ $port }}
       targetPort: http
       protocol: TCP
+    {{- if .Values.metrics.serviceMonitor.enabled }}
+    - name: metrics
+      port: {{ .Values.metrics.serviceMonitor.port }}
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
     {{- if $tcp }}
     - name: rtc-tcp
       port: {{ $tcp }}
