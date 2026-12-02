@@ -1,0 +1,25 @@
+# MUST be rejected: the schema caps the extra hostnames at 16. The rendered list
+# also carries server_name and the delegated domain, so an unbounded value would
+# let one HTTPRoute grow past what the templates expect.
+server_name: matrix.ci.example
+
+gateway:
+  enabled: true
+  hostnames:
+    - host01.ci.example
+    - host02.ci.example
+    - host03.ci.example
+    - host04.ci.example
+    - host05.ci.example
+    - host06.ci.example
+    - host07.ci.example
+    - host08.ci.example
+    - host09.ci.example
+    - host10.ci.example
+    - host11.ci.example
+    - host12.ci.example
+    - host13.ci.example
+    - host14.ci.example
+    - host15.ci.example
+    - host16.ci.example
+    - host17.ci.example

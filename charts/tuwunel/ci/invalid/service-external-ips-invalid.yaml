@@ -1,0 +1,7 @@
+# MUST be rejected: every externalIPs entry is an IP the API server validates,
+# so a non-address string has to fail in the schema instead of at apply time.
+server_name: matrix.ci.example
+
+service:
+  externalIPs:
+    - "203.0.113.999"

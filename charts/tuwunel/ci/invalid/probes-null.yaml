@@ -1,0 +1,5 @@
+# MUST be rejected: probes is a required top-level block. Setting it to null
+# removes the defaults, so the schema's required entry is what catches it; the
+# templates would otherwise render pods with no health checks.
+server_name: matrix.ci.example
+probes: null

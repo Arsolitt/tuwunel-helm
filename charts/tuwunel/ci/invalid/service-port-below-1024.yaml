@@ -1,0 +1,8 @@
+# MUST be rejected: the port is simultaneously the container port and
+# TUWUNEL_PORT, and binding a privileged port needs capabilities the chart does
+# not grant. The string representation has to enforce the same 1024 floor as the
+# integer one.
+server_name: matrix.ci.example
+
+service:
+  port: "80"

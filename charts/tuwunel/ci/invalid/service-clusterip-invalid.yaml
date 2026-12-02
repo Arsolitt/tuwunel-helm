@@ -1,0 +1,7 @@
+# MUST be rejected: clusterIP is written verbatim into the Service, where the
+# API server accepts only "None", an empty string or an IP literal. An arbitrary
+# string would make the Service unapplyable.
+server_name: matrix.ci.example
+
+service:
+  clusterIP: "not-an-ip"

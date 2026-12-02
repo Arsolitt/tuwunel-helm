@@ -1,0 +1,8 @@
+# MUST be rejected: tuwunel only understands trace, debug, info, warn and error.
+# The schema enum is what makes a typo a render failure instead of a server that
+# exits at startup.
+server_name: matrix.ci.example
+
+config:
+  global:
+    log: "verbose"

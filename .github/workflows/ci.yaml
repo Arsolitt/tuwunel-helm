@@ -117,7 +117,9 @@ jobs:
       - name: helm lint
         run: |
           set -euo pipefail
-          helm lint --strict "$CHART_DIR"
+          # server_name is required, so every render of the chart defaults
+          # carries an explicit test value; the fixtures below set their own.
+          helm lint --strict "$CHART_DIR" --set server_name=matrix.ci.example
           for values in "$CHART_DIR"/ci/*-values.yaml; do
             echo "::group::helm lint --strict -f $values"
             helm lint --strict "$CHART_DIR" -f "$values"
@@ -165,7 +167,7 @@ jobs:
           # users get: the release job packages the tagged tree as-is, so
           # validating only the fixtures would leave the published
           # configuration unchecked.
-          validate "default values"
+          validate "default values" --set server_name=matrix.ci.example
           for values in "$CHART_DIR"/ci/*-values.yaml; do
             validate "$(basename "$values")" -f "$values"
           done
@@ -182,7 +184,7 @@ jobs:
           set -euo pipefail
           headless="${RUNNER_TEMP}/tuwunel-service-headless.yaml"
           balancer="${RUNNER_TEMP}/tuwunel-service-loadbalancer.yaml"
-          helm template ci "$CHART_DIR" > "$headless"
+          helm template ci "$CHART_DIR" --set server_name=matrix.ci.example > "$headless"
           helm template ci "$CHART_DIR" -f "$CHART_DIR/ci/service-loadbalancer-values.yaml" > "$balancer"
           if ! grep -q '^  clusterIP: "None"$' "$headless"; then
             echo "::error::the default render lost the headless clusterIP the StatefulSet needs"
@@ -248,7 +250,7 @@ jobs:
               sys.exit(1)
           PY
           }
-          check "default values"
+          check "default values" --set server_name=matrix.ci.example
           for values in "$CHART_DIR"/ci/*-values.yaml; do
             check "$(basename "$values")" -f "$values"
           done
@@ -518,7 +520,7 @@ jobs:
             helm template ci "$CHART_DIR" "$@" > "$manifest"
             python3 hack/selector-check.py "$manifest" "$label"
           }
-          check "default values"
+          check "default values" --set server_name=matrix.ci.example
           for values in "$CHART_DIR"/ci/*-values.yaml; do
             check "$(basename "$values")" -f "$values"
           done

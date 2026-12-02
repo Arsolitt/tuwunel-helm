@@ -1,0 +1,5 @@
+# MUST be rejected: gateway is a required top-level block. Null deletes the
+# defaults, and the schema's required entry refuses the missing object instead
+# of letting the template read nil fields.
+server_name: matrix.ci.example
+gateway: null

@@ -1,7 +1,8 @@
-## This is where people will reach you at.  If you set this to
-## example.com, your usernames will look like steve:example.com.
-## You probably want this to be your apex domain.
-server_name: "yourdomain.com"
+## Required. This is where people will reach you at: the Matrix identity (the
+## domain part of every user ID, so example.com gives steve:example.com) and the
+## source of the rendered host fields. The chart refuses to render with an empty
+## name, so set your apex domain here.
+server_name: ""
 
 ## Render the server_name host into the host fields: the Ingress rule and its
 ## TLS host, and the HTTPRoute hostname. Set it to `false` when the apex domain
@@ -80,6 +81,15 @@ busybox:
 ## Pull secrets for every pod the chart creates
 imagePullSecrets: []
 
+## Service account for the chart's pods. With create: false, name must name an
+## existing ServiceAccount (an empty name then means the release fullname).
+serviceAccount:
+  create: true
+  name: ""
+  ## The pods do not talk to the API server; a mounted token only gives an
+  ## attacker who lands in a pod a credential to use.
+  automountServiceAccountToken: false
+
 ## The keys under config must be valid for the configuration file of
 ## Conduwuit, Tuwunel, or Continuwuity as this section is converted into
 ## the configuration file
@@ -124,10 +134,12 @@ config:
     ##
     ##   registration_token: "${REGISTRATION_TOKEN}"
     ##
-    ## here (or `registration_token_file` to a file on the pod). A secret that is
-    ## missing or misnamed makes envsubst render an empty token, and tuwunel
-    ## then refuses to start ("Registration token was specified but is empty
-    ## (\"\")"), so a broken secret is loud rather than silently open. Enabling
+    ## here (or `registration_token_file` to a file on the pod). A Secret that
+    ## is missing or misnamed fails the pod with CreateContainerConfigError at
+    ## the non-optional secretKeyRef, before envsubst runs; only an existing key
+    ## with an empty value reaches envsubst and produces an empty token, which
+    ## tuwunel refuses at startup ("Registration token was specified but is
+    ## empty (\"\")"). Enabling
     ## registration without any token also needs the explicit opt-in
     ## yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse.
     allow_registration: false
@@ -236,15 +248,24 @@ service:
   clusterIP: "None"
 
   ## The single port knob of the chart: the Service, the Ingress backends, the
-  ## container port and TUWUNEL_PORT are all rendered from it.
+  ## container port and TUWUNEL_PORT are all rendered from it. Must be
+  ## 1024-65535: a privileged port would need capabilities the chart does not
+  ## grant.
   port: 8080
   ## List of IP addresses at which the service is available
   ## Ref: https://kubernetes.io/docs/user-guide/services/#external-ips
   ##
   externalIPs: []
 
+  ## Deprecated upstream: the cloud controller ignores this on Services whose
+  ## loadBalancerClass is not the cluster default. loadBalancerClass (below) is
+  ## the newer field - prefer it on new installs.
   loadBalancerIP: ""
+  ## Restrict the load balancer to these source CIDRs (LoadBalancer only).
   loadBalancerSourceRanges: []
+  ## LoadBalancer implementation (Kubernetes 1.24+). Empty uses the cluster
+  ## default provider; set it to hand the Service to a specific load balancer.
+  loadBalancerClass: ""
 
 ingress:
   enabled: false
@@ -254,8 +275,9 @@ ingress:
   #    nginx.ingress.kubernetes.io/proxy-body-size: "0"
   annotations: {}
   path: /
-  ## Your server_name and delegated domain (if any) are already added
-  ## to the Ingress
+  ## Extra hostnames the Ingress serves. server_name is added only when
+  ## includeServerName is true, plus the delegated domain
+  ## (config.global.well_known.server) when it is configured.
   extraHosts: []
   ## If you enable TLS, don't forget to set annotations for cert-manager
   tls: false
@@ -276,8 +298,9 @@ gateway:
   #     namespace: gateway-system
   #     sectionName: https
   parentRefs: []
-  ## Extra hostnames for the homeserver route. server_name is always added, plus
-  ## the delegated domain when config.global.well_known.server is set.
+  ## Extra hostnames for the homeserver route. server_name is added only when
+  ## includeServerName is true, plus the delegated domain
+  ## (config.global.well_known.server) when it is configured.
   hostnames: []
   ## Annotations for the HTTPRoute (controller-specific opt-ins, for example)
   annotations: {}
@@ -295,6 +318,12 @@ persistence:
     accessMode: ReadWriteOnce
     # Your database and uploads will live here
     size: 4Gi
+    ## Keep the claim: renders helm.sh/resource-policy: keep, so the volume is
+    ## not deleted with the release. The claim also changes identity - and the
+    ## data looks lost - when persistence.data.enabled is disabled, an
+    ## existingClaim is set, or fullnameOverride/nameOverride renames the
+    ## StatefulSet; the kept claim is what still holds the old data.
+    retain: true
 
 ## Annotations for the PersistentVolumeClaims the chart creates
 pvcAnnotations: {}
@@ -341,6 +370,12 @@ backup:
   enabled: false
   ## Use an existing claim instead of creating <release>-backup
   existingClaim: ""
+  ## Keep Helm's backup claim: renders helm.sh/resource-policy: keep, so the
+  ## backups are not deleted with the release. Disabling backup.enabled, setting
+  ## an existingClaim, or renaming the release through fullnameOverride/
+  ## nameOverride changes which claim is mounted and strands the previous one;
+  ## the kept claim still holds those backups.
+  retain: true
   ## Same three-way rule as persistence.data.storageClass
   storageClass: ""
   accessMode: ReadWriteOnce
@@ -352,7 +387,8 @@ backup:
   keep: 7
   ## Add a cron sidecar that sends SIGUSR2 to the server (server backup-database)
   scheduled: false
-  ## Five-field cron expression; the schema rejects anything else
+  ## Five-field cron expression. The schema checks the field count; the template
+  ## performs the full cron validation (ranges, names and steps).
   schedule: "0 3 * * *"
   ## The admin command the sidecar's signal runs (admin_signal_execute)
   command: server backup-database
@@ -378,6 +414,30 @@ nodeSelector: {}
 tolerations: []
 
 affinity: {}
+
+## Pod disruption budget. Disabled by default: a one-replica StatefulSet cannot
+## satisfy minAvailable while a node drains, so enabling this on a single replica
+## blocks eviction. Set minAvailable or maxUnavailable, not both.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  maxUnavailable: ""
+
+## Network policy for the chart's pods. Disabled by default; ingress and egress
+## are raw NetworkPolicy rule objects, passed through with toYaml.
+networkPolicy:
+  enabled: false
+  ingress: []
+  egress: []
+
+## Metrics scraping through a Prometheus Operator ServiceMonitor. Disabled by
+## default: it needs the monitoring.coreos.com CRDs in the cluster.
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
 
 ## Matrix RTC (Real-Time Communication) Configuration
 ## Enables Element Call functionality via LiveKit integration
@@ -422,7 +482,9 @@ rtc:
   jwt:
     image:
       repository: ghcr.io/element-hq/lk-jwt-service
-      tag: 0.7.0
+      ## 0.10.0 carries the fix for GHSA-rq24-fh66-rq7x (the advisory that
+      ## affects 0.7.0) plus the two later membership fixes.
+      tag: "0.10.0"
       pullPolicy: IfNotPresent
 
     resources:
@@ -471,6 +533,23 @@ rtc:
       limits:
         cpu: 1
         memory: 1Gi
+
+    ## LiveKit runs unprivileged by default: non-root with a runtime-default
+    ## seccomp profile, no privilege escalation, a read-only root filesystem and
+    ## no Linux capabilities. Override either object when a privileged port
+    ## (for example LiveKit's own TURN on 53/3478/5349) has to be bound; the
+    ## schema accepts extra fields.
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      seccompProfile:
+        type: RuntimeDefault
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
 
     ## Plain text environment variables
     env: {}
@@ -533,8 +612,13 @@ rtc:
       annotations: {}
       ## Cluster or Local; Local is what a LoadBalancer should use for WebRTC
       externalTrafficPolicy: Cluster
+      ## Deprecated upstream; loadBalancerClass (below) is the newer field.
       loadBalancerIP: ""
+      ## Restrict the load balancer to these source CIDRs (LoadBalancer only).
       loadBalancerSourceRanges: []
+      ## LoadBalancer implementation (Kubernetes 1.24+); empty uses the cluster
+      ## default provider.
+      loadBalancerClass: ""
 
     ## LiveKit server configuration
     ## This is converted to livekit.yaml and processed with envsubst

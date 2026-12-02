@@ -1,0 +1,7 @@
+# MUST be rejected: a digest has to be a full sha256 digest. A malformed value
+# would otherwise be rendered into the image reference and refused by the
+# kubelet, and an empty one must not silently disable the tag requirement.
+server_name: matrix.ci.example
+
+image:
+  digest: "sha256:not-a-digest"

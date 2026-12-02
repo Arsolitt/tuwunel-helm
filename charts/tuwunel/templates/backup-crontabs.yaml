@@ -1,4 +1,5 @@
 {{- if and .Values.backup.enabled .Values.backup.scheduled }}
+{{- include "tuwunel.assertCron" .Values.backup.schedule }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

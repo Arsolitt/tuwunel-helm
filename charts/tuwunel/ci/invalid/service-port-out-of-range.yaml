@@ -1,0 +1,7 @@
+# MUST be rejected: the string representation bypasses the integer maximum, so
+# the string pattern has to enforce the same 1024-65535 range. A port past
+# 65535 renders an invalid Service.
+server_name: matrix.ci.example
+
+service:
+  port: "99999"
