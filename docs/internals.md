@@ -282,8 +282,9 @@ The values schema checks only that `backup.schedule` has five whitespace-separat
 template accepts any whitespace between the fields, collapses every run of it to a single space,
 validates the five fields, and writes the **normalized** expression to the crontab — busybox `crond`
 splits a spool line on single spaces, so `0  3 * * *` would otherwise reach it as six fields. A block
-scalar with a trailing newline is accepted; a block holding two complete expressions still fails the
-five-field count (10 fields). The parser accepts `*`, numbers, comma lists, `a-b` ranges and `/step` on `*` or a
+scalar with a trailing newline is accepted; a block holding two complete expressions is refused by
+the schema's five-field pattern (the template count repeats the check when schema validation is
+skipped). The parser accepts `*`, numbers, comma lists, `a-b` ranges and `/step` on `*` or a
 range, checks each field's bounds and rejects reversed ranges and zero steps. It emits one of:
 
 ```text
@@ -333,7 +334,7 @@ Above the templates, `Chart.yaml` sets `kubeVersion: '>=1.31.0-0'`, so Helm refu
 | `resources.limits` nulled | `at '/resources': missing property 'limits'` |
 | `rtc.enabled` with an empty domain | `at '/rtc/domain': minLength: got 0, want 1` |
 | `service.port` below 1024 or above 65535 | `at '/service/port': 'oneOf' failed, none matched` |
-| `config.global.log` outside the enum | `at '/config/global/log': value must be one of 'trace', 'debug', 'info', 'warn', 'error'` |
+| `config.global.log` outside the accepted levels and directive lists | `at '/config/global/log': 'oneOf' failed` — `verbose` matches neither the five named levels nor the directive-list grammar |
 | `image.digest` in the wrong shape | `at '/image/digest': 'sha256:not-a-digest' does not match pattern '^sha256:[a-f0-9]{64}$'` |
 | `podDisruptionBudget.minAvailable: -1`, `"half"` or `"101%"` (same for `maxUnavailable`) | `at '/podDisruptionBudget/minAvailable': 'oneOf' failed, none matched` |
 | `serviceAccount: null` (or `podDisruptionBudget`, `networkPolicy`, `metrics`) | `at '': missing property 'serviceAccount'` (the same shape naming the nulled block) |
@@ -342,7 +343,7 @@ Above the templates, `Chart.yaml` sets `kubeVersion: '>=1.31.0-0'`, so Helm refu
 | A required block removed (`probes`, `backup`, `gateway`) | `at '': missing property 'probes'` (the same shape for `backup` and `gateway`) |
 | `server_name` empty | `at '/server_name': minLength: got 0, want 1` |
 
-Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`, `config.global.log`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`, `serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics` to be present, even when you only intend to disable them — a `null` removes the key instead of merging, so nulling any of those blocks fails here, before a template runs rather than with a nil-pointer template error. `rtc` itself requires `native` and `livekit`. Only the main `image.tag` accepts a `{{ ... }}` template; `initContainer.image.tag`, `busybox.image.tag`, `rtc.jwt.image.tag` and `rtc.livekit.image.tag` use the plain tag pattern and refuse one. See [Configuring the server](./configuration.md) for the value-by-value view.
+Enums (`image.pullPolicy`, `persistence.data.accessMode`, `rtc.livekit.networkMode`, `ip_source`), `backup.keep` below 1, a cron schedule that is not five fields, the 1024–65535 port range and the RFC-1123/image-digest patterns are rejected the same way. `config.global.log` is a `oneOf` instead: a named level or a `target=level`/comma directive list, so `verbose` fails with `'oneOf' failed`, not an enum message. The schema's root also *requires* `server_name`, `image`, `config`, `service`, `ingress`, `persistence`, `resources`, `rtc`, `probes`, `backup`, `gateway`, `serviceAccount`, `podDisruptionBudget`, `networkPolicy` and `metrics` to be present, even when you only intend to disable them — a `null` removes the key instead of merging, so nulling any of those blocks fails here, before a template runs rather than with a nil-pointer template error. `rtc` itself requires `native` and `livekit`. Only the main `image.tag` accepts a `{{ ... }}` template; `initContainer.image.tag`, `busybox.image.tag`, `rtc.jwt.image.tag` and `rtc.livekit.image.tag` use the plain tag pattern and refuse one. See [Configuring the server](./configuration.md) for the value-by-value view.
 
 ## Reconciliation and rollouts
 

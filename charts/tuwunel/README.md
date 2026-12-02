@@ -859,6 +859,8 @@ With the ServiceMonitor enabled, two contradictions fail the render instead of s
 
 Enabling or disabling the ServiceMonitor changes `livekit.yaml` and the LiveKit pod template (the
 `checksum/livekit-config` annotation and the `metrics` container port), so it rolls the RTC pod.
+The default `rtc.livekit.networkMode: hostNetwork` binds this listener on the node's interfaces,
+where a NetworkPolicy cannot restrict it; see [Security § LiveKit ServiceMonitor](../../docs/security.md#livekit-servicemonitor-and-missing-homeserver-metrics).
 The homeserver has no Prometheus endpoint and the chart renders no ServiceMonitor for it.
 
 ### Resource Configuration

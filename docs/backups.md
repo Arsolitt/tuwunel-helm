@@ -170,9 +170,9 @@ tuwunel:
 Extra whitespace is not an error: the schema accepts any whitespace between the fields, a block
 scalar's trailing newline is accepted, the template collapses every whitespace run to one space, and
 the crontab is written with that normalized expression — `0  3 * * *` renders as `0 3 * * *`. A block
-scalar holding two complete expressions still fails the five-field count (`backup.schedule must be a
-five-field cron expression, got 10 fields: "…"`), and a single expression with invalid fields fails
-with its own message (see [Troubleshooting](./troubleshooting.md#rejected-at-render-time-template-guards)).
+scalar holding two complete expressions is refused by the schema's five-field pattern before a
+template runs; the template's `got 10 fields` message is the defense-in-depth branch for a run with
+schema validation skipped. A single expression with invalid fields fails with its own message (see [Troubleshooting](./troubleshooting.md#rejected-at-render-time-template-guards)).
 
 ## How the schedule reaches the server
 

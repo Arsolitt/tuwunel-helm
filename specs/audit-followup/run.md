@@ -63,3 +63,26 @@
 - Task 09 reports no required failure: Helm 4 lint + 31 positive renders; 42/42 schema refusals with named keys and no template error; 41/41 template refusals naming `# expect-error`; selector self-test 6 cases and the defaults + 31 fixture loop clean; docs 18 files/302 headings; secret gate 144 YAML clean; rtc-metrics-check; script syntax; release-flag cases; Renovate validator; kubeconform 1.31.0 + 1.37.0 on 31 targets × 2 with equal counts, `Skipped: 0`; Helm 3.22.1 lint, 31 positive renders and both refusal loops; runtime 22/22 fixtures; package with LICENSE/icon/icon field.
 - The join's own extra probe exposed a real contract gap: a hyphenated non-SemVer (`not-semver`) hit the prerelease branch and returned `--latest=false` instead of exit 2. Fixed in `hack/release-latest.sh` by validating the version with `semver-compare.py` before the prerelease guard. Re-tested: `2.3`/`abc`/`not-semver` exit 2; `2.3.0-rc.2` `--latest=false`; `2.1.5` backfill `--latest=false` with the warning; `2.2.4`/`2.3.0` `--latest`; no tags `--latest`.
 - CI-only gaps: the actual GitHub Actions run, cache hit/miss behavior, the kind gate (cannot create a classed LoadBalancer; the `loadBalancerClass` guard is upgrade-only), keyless signing/attestation, and the scheduled Trivy scan.
+
+### Review — complete
+
+- Inputs: `specs/audit-followup/review/diff.patch` (59 files, base 35b6292..HEAD b2374d9, specs excluded), `stat.txt`, `commits.txt`.
+- Reviewers (parallel, read-only): `AuditBizReview` (concept + task acceptance, 19 findings), `AuditCodeReview` (correctness/maintainability), `AuditSecReview` (exploitable/stability).
+
+| Role | Blocking | Major | Minor | Info |
+|---|---|---|---|---|
+| Business | 0 | 0 | 1 | 0 |
+| Code | 0 | 0 | 1 | 2 |
+| Security | 0 | 0 | 1 | 2 |
+
+Findings and dispositions:
+
+- Business (minor): `docs/internals.md` still described `config.global.log` as an enum. Fixed: the schema-refusal row now shows the `oneOf` failure and the paragraph explains the level/directive-list split.
+- Code (minor): `docs/security.md` claimed `minAvailable: null` was a schema error. Reproduced: null deletes the key and the render succeeds with `maxUnavailable`; fixed the wording to describe null and the empty-string sentinel.
+- Code (info): `tuwunel.assertCron` had no callers. Deleted the wrapper and its troubleshooting mention; the crontab calls `tuwunel.cronNormalized` directly.
+- Code (info): the ten new `ci/invalid/` fixtures carried `# expect-error:` markers while the docs said schema fixtures do not. Kept the markers (task 01 requires them) and updated `docs/troubleshooting.md`/`docs/development.md`: they are informational dotted keys, the schema job ignores them.
+- Security (minor): the host-network Prometheus listener was undocumented. Added the node-level exposure note to `docs/security.md` and a pointer from the chart README metrics section.
+- Security (info): the RTC collision guard narrowing is the recorded L3 decision; no change.
+- Security (info): the docs claimed a two-expression cron block fails in the template, but the schema's five-field pattern refuses it first. Corrected in `docs/backups.md`, `docs/troubleshooting.md`, `docs/internals.md`; the template branch is now described as defense-in-depth.
+- Orchestrator extra: `docs/development.md` said `hack/` holds eight scripts and its tree omitted the two new ones; now ten scripts with the full tree.
+- Post-fix verification: `hack/docs-check.py` (302 headings), the wave gate, the cron fixture grep, PDB null/empty renders, and an `assertCron`-free grep all pass.

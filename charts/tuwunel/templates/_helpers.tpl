@@ -309,16 +309,6 @@ Usage: {{ include "tuwunel.cronNormalized" .Values.backup.schedule }}
 {{- end }}
 
 {{/*
-Validate a cron expression without returning it (kept for callers that only
-need the check; the crontab template uses `tuwunel.cronNormalized`).
-
-Usage: {{ include "tuwunel.assertCron" .Values.backup.schedule }}
-*/}}
-{{- define "tuwunel.assertCron" -}}
-  {{- $_ := include "tuwunel.cronNormalized" . -}}
-{{- end }}
-
-{{/*
 Turn a CPU limit into a positive Tokio worker count.
 
 The previous inline branch treated the string "2" as 2 millicores (1 thread)

@@ -1,0 +1,4 @@
+b2374d9 fix(ci): reject a non-SemVer release version before the prerelease branch
+c5ff8e2 docs: align the operations and release reference with the audit fixes
+8efcd7a feat(rtc): expose LiveKit metrics and narrow the collision guard
+f71c712 feat(chart): tighten schema rules, paths, cron, and release guards

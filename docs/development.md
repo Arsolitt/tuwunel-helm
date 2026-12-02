@@ -56,9 +56,11 @@ tuwunel-helm/
 │   ├── check-secrets.py           # secret gate: tracked plaintext Secrets and sops-less *.sops.yaml
 │   ├── selector-check.py          # the selector gate - the `lint` job calls it per render
 │   ├── runtime-check.sh           # the runtime gate: image, RTC pods, backup and restore
+│   ├── rtc-metrics-check.py       # asserts the rendered LiveKit metrics path end to end
 │   ├── kind-check.sh              # the kind gate: previous release, upgrade, guard, fresh NodePort
 │   ├── semver-compare.py          # SemVer precedence for the record step
 │   ├── release.sh                 # cuts a release tag; `--check` is what the `release-tag` job runs
+│   ├── release-latest.sh          # decides the release --latest flag from the newest stable tag
 │   └── release-notes.sh           # prints a CHANGELOG section as the GitHub release body
 ├── AGENTS.md                      # conventions: style, fixture rules, CI/release rules
 ├── CHANGELOG.md                   # Keep a Changelog; a released version's section is its release body
@@ -66,7 +68,7 @@ tuwunel-helm/
 └── README.md                      # landing page, install instructions, the release flow
 ```
 
-There is no test framework. `find . -name '*test*'` returns only `charts/tuwunel/templates/tests/test-connection.yaml` (the `helm test` hook), and `hack/` holds exactly eight scripts. Local build artifacts are gitignored: `.tmp`, `output`, `*.tgz`, `.cr-release-packages/`, `.cr-index/`.
+There is no test framework. `find . -name '*test*'` returns only `charts/tuwunel/templates/tests/test-connection.yaml` (the `helm test` hook), and `hack/` holds exactly ten scripts. Local build artifacts are gitignored: `.tmp`, `output`, `*.tgz`, `.cr-release-packages/`, `.cr-index/`.
 
 ## Fixture categories
 
@@ -237,7 +239,7 @@ Not every impossible value is a schema question. Rules that span two values belo
 #   # expect-error: <substring the render must report>
 ```
 
-The `# expect-error:` line is read with `sed -n 's/^# expect-error: //p'`, so it must start at column 1, and the job matches it with `grep -qF` against the combined render output - renaming a value inside a template's `fail` message therefore breaks the fixture loudly instead of silently.
+The `# expect-error:` line is read with `sed -n 's/^# expect-error: //p'`, so it must start at column 1, and the job matches it with `grep -qF` against the combined render output - renaming a value inside a template's `fail` message therefore breaks the fixture loudly instead of silently. A `ci/invalid/` fixture may carry an informative `# expect-error:` comment with a dotted key (for example `serviceAccount.name`); the schema job ignores it and only requires the schema refusal. That dotted key is documentation - Helm prints a slash-separated path such as `/serviceAccount/name`.
 
 Every check fails closed:
 

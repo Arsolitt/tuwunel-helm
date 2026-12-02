@@ -358,10 +358,11 @@ podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable are both
 The chart hardcodes `replicas: 1`, so `minAvailable: 1` makes every node drain and every voluntary
 eviction wait for a replacement that cannot run beside the existing pod - the drain blocks instead
 of the database being at risk. `maxUnavailable: 1` (or leaving the PDB disabled) is the realistic
-choice for the single-writer StatefulSet — but `minAvailable` defaults to `1`, so clear it
-(`--set podDisruptionBudget.minAvailable=`, or `""` in a values file - `null` is a schema error) when
-you switch to `maxUnavailable`; otherwise both bounds are set and the render refuses the release
-with the both-set message above.
+choice for the single-writer StatefulSet — but `minAvailable` defaults to `1`, so clear it when you
+switch to `maxUnavailable`: `--set podDisruptionBudget.minAvailable=null` deletes the key, and
+`--set podDisruptionBudget.minAvailable=` or `""` in a values file sets the chart's empty-string
+sentinel. Otherwise both bounds are set and the render refuses the release with the both-set
+message above.
 
 ### NetworkPolicy
 
@@ -417,7 +418,11 @@ Two preconditions also fail closed:
   ```
 
 Enabling or disabling the ServiceMonitor changes `livekit.yaml` and the LiveKit pod template, so it
-rolls the RTC pod. There is deliberately no homeserver ServiceMonitor or PodMonitor. tuwunel does
+rolls the RTC pod. With `rtc.livekit.networkMode: hostNetwork` (the default) the listener binds on
+the node's interfaces, so the metrics endpoint is reachable by anything that can address the node
+IP, and a NetworkPolicy cannot restrict a hostNetwork pod. The payload is LiveKit operational
+metrics, not credentials or a write path; use `networkMode: pod` when node-level exposure is not
+acceptable. There is deliberately no homeserver ServiceMonitor or PodMonitor. tuwunel does
 not expose a supported Prometheus metrics endpoint, so there is nothing for the chart to scrape;
 the LiveKit ServiceMonitor is the only metrics object. For the same reason the chart renders no HPA: upstream
 does not support horizontal scalability, `replicas` is fixed at `1` on all workloads, and nothing in
