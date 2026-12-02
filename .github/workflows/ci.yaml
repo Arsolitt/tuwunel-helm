@@ -23,8 +23,10 @@
 #                `<major>.<minor>.<patch>` (the stable track) or
 #                `<major>.<minor>.<patch>-rc.<n>` (the release candidate track),
 #                the CHANGELOG.md section the release body comes from has to
-#                exist, and the tagged commit has to be on main. It fails in
-#                seconds, before the ~25-minute runtime gate starts.
+#                exist, and the tagged commit has to be on main. The three gates
+#                above depend on it (`needs`), so it fails in seconds and their
+#                ~25-minute runtime never starts; on pull requests and main
+#                pushes it is skipped and the gates run.
 #   release      runs on a tag, after those gates: the chart is packaged with the
 #                tag's version stamped into it (`helm package --version`), the
 #                release and the gh-pages index entry are published under the
@@ -43,6 +45,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -84,7 +87,14 @@ env:
 jobs:
   lint:
     name: Lint and validate manifests
+    # Wait for the cheap tag gate first: a malformed tag fails `release-tag` in
+    # seconds, and this render gate never starts. On PR/main pushes
+    # `release-tag` is skipped, and `always()` plus the `skipped` arm lets the
+    # gate run as before.
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -562,7 +572,10 @@ jobs:
 
   schema:
     name: Value schema guardrails
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -665,6 +678,8 @@ jobs:
   # name that only exists in the chart's own assumptions fails here.
   runtime:
     name: Runtime smoke test against the real image
+    needs: [release-tag]
+    if: always() && (needs.release-tag.result == 'success' || needs.release-tag.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -689,6 +704,7 @@ jobs:
     name: Resolve the release tag
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       channel: ${{ steps.resolve.outputs.channel }}
@@ -722,6 +738,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: [release-tag, lint, schema, runtime]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       packages: write
@@ -932,7 +949,7 @@ jobs:
           git fetch --quiet origin main
           git checkout --quiet -B main origin/main
 
-          current=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml")
+          current=$(awk '/^version:/ { print $2; exit }' "$CHART_DIR/Chart.yaml" | tr -d '"')
           if [ "$current" = "$VERSION" ]; then
             echo "::notice::main already records ${VERSION}; nothing to commit"
             exit 0
@@ -941,23 +958,57 @@ jobs:
           # main never moves backwards: a release cut from an older commit (a
           # backfill of an old line) publishes and leaves the branch alone, and
           # patch releases on an older line would need a release branch that does
-          # not exist yet.
-          core_current="${current%%-*}"
-          core_released="${VERSION%%-*}"
-          if [ "$core_current" != "$core_released" ]; then
-            lower=$(printf '%s\n%s\n' "$core_current" "$core_released" | sort -V | head -n1)
-            if [ "$lower" = "$core_released" ]; then
-              echo "::warning::main records ${current}, which is newer than ${VERSION} - the branch is left alone"
+          # not exist yet. The comparison is SemVer precedence, not the core
+          # version alone: 2.2.4 beats 2.2.4-rc.2, and 2.2.4-rc.2 beats
+          # 2.2.4-rc.1, so recording an RC over the stable line - or an older RC
+          # over a newer one - is refused rather than committed.
+          status=0
+          python3 hack/semver-compare.py "$current" "$VERSION" || status=$?
+          case "$status" in
+            0)
+              echo "::warning::main records ${current}, which is not older than ${VERSION} - the branch is left alone"
               exit 0
-            fi
-          fi
+              ;;
+            1) ;;
+            *)
+              echo "::error::main records '${current}', which is not a SemVer version - cannot decide whether ${VERSION} is newer"
+              exit 1
+              ;;
+          esac
 
           sed -i "s/^version: .*/version: ${VERSION}/" "$CHART_DIR/Chart.yaml"
           grep -qxF "version: ${VERSION}" "$CHART_DIR/Chart.yaml"
           git add "$CHART_DIR/Chart.yaml"
           git commit --message "chore(release): record ${TAG} [skip ci]"
-          git push --quiet origin main
-          echo "::notice::main now records ${VERSION}"
+
+          # main can move between the checkout and this push (a concurrent
+          # merge, or a second release's record commit). The record commit is
+          # bookkeeping, so it is rebased onto the new tip and retried: never
+          # force-pushed, and never dropped to make the push win.
+          for attempt in 1 2 3; do
+            if output=$(git push origin main 2>&1); then
+              echo "::notice::main now records ${VERSION}"
+              exit 0
+            fi
+            echo "$output" >&2
+            if ! grep -qiE 'non-fast-forward|fetch first|rejected|failed to push' <<<"$output"; then
+              echo "::error::pushing the record commit failed for a reason that is not a race on main"
+              exit 1
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              break
+            fi
+            echo "::warning::main moved while the record commit was being pushed; rebasing onto origin/main and retrying (attempt $((attempt + 1))/3)"
+            git fetch --quiet origin main
+            if ! git rebase --quiet origin/main; then
+              git rebase --abort > /dev/null 2>&1 || true
+              echo "::error::the record commit no longer applies to main - resolve the conflict by hand"
+              exit 1
+            fi
+          done
+
+          echo "::error::could not push the record commit to main after 3 attempts; main kept moving under it"
+          exit 1
 
       - name: Summarize
         env:

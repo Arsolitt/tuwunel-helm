@@ -3,19 +3,13 @@
 {{- include "tuwunel.assert-selector-migration" . }}
 {{- include "tuwunel.assertNoReservedPodAnnotations" (default (dict) .Values.podAnnotations) }}
 
-{{- $threads := 1 }}
-{{- if .Values.resources.limits.cpu }}
-  {{- if typeIs "string" .Values.resources.limits.cpu }}
-    {{- $trimmed := trimSuffix "m" .Values.resources.limits.cpu }}
-    {{- $value := ternary (float64 $trimmed | ceil | mul 1000) $trimmed (contains "." $trimmed) | int64 }}
-    {{- if eq (mod $value 1000) 0 }}
-      {{- $threads = div $value 1000 }}
-    {{- else }}
-      {{- $threads = add1 (div $value 1000) }}
-    {{- end }}
-  {{- else }}
-    {{- $threads = .Values.resources.limits.cpu }}
-  {{- end }}
+{{/* The worker-thread count follows Kubernetes CPU semantics: `m` is the only
+     millicore form, so "2" is two cores and 1500m rounds up to two threads.
+     tuwunel.tokioThreads accepts both the string and the YAML-number form. */}}
+{{- $hasCpuLimit := and .Values.resources.limits (hasKey .Values.resources.limits "cpu") }}
+{{- $threads := "" }}
+{{- if $hasCpuLimit }}
+{{- $threads = include "tuwunel.tokioThreads" (get .Values.resources.limits "cpu") }}
 {{- end }}
 
 {{/* The chart owns the listener: TUWUNEL_PORT and TUWUNEL_ADDRESS come from the
@@ -32,6 +26,18 @@
 {{- if and $configServerName (ne (printf "%v" $configServerName) (printf "%v" .Values.server_name)) }}
 {{- fail (printf "config.global.server_name (%v) must equal server_name (%v): the chart sets TUWUNEL_SERVER_NAME from server_name" $configServerName .Values.server_name) }}
 {{- end }}
+
+{{/* The container root is read-only, so the database has to land inside a
+     mounted volume: a path outside /data and the extra mounts disappears with
+     the container (or fails at startup). backup.path is only mounted when
+     backups are enabled, so it is only a mount collision then. */}}
+{{- $databasePath := get $global "database_path" | default "/data/db" }}
+{{- include "tuwunel.assertDatabasePath" (dict "databasePath" $databasePath "extraMounts" .Values.extraVolumeMounts) }}
+{{- $backupPath := "" }}
+{{- if .Values.backup.enabled }}
+{{- $backupPath = .Values.backup.path }}
+{{- end }}
+{{- include "tuwunel.assertMountPaths" (dict "backupPath" $backupPath "extraMounts" .Values.extraVolumeMounts) }}
 
 {{/* The sidecar container and its crontab volume are gated on backup.scheduled,
      but the ConfigMap they mount belongs to the backups-enabled render: a
@@ -216,17 +222,19 @@ spec:
             - name: TUWUNEL_SERVER_NAME
               value: {{ required "You must set a server name otherwise no one will be able to reach you" .Values.server_name | quote }}
             - name: TUWUNEL_DATABASE_PATH
-              value: {{ get $global "database_path" | default "/data/db" | quote }}
+              value: {{ $databasePath | quote }}
             - name: TUWUNEL_PORT
               value: {{ .Values.service.port | quote }}
             # Same value as config.global.address in the rendered config.toml;
             # the env var is what tuwunel reads when both are present.
             - name: TUWUNEL_ADDRESS
               value: {{ get $global "address" | default "::" | toJson | quote }}
+            {{- if $hasCpuLimit }}
             - name: TOKIO_WORKER_THREADS
               value: {{ $threads | quote }}
             - name: TUWUNEL_ROCKSDB_PARALLELISM_THREADS
               value: {{ $threads | quote }}
+            {{- end }}
             # The same variables the init container substitutes into the
             # configuration, so ${VAR} placeholders and direct references agree.
             {{- range $key, $val := .Values.env }}

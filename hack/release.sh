@@ -11,10 +11,13 @@
 # Two tracks, two shapes, nothing else - a version is either
 #   <major>.<minor>.<patch>            the stable track
 #   <major>.<minor>.<patch>-rc.<n>     the release candidate track
-# and the track decides the rest: a candidate is a GitHub pre-release, it is
-# never "Latest", and its release body is the `## [<major>.<minor>.<patch>]`
-# section of CHANGELOG.md - write the section for the version you will ship,
-# then cut candidates of it.
+# where every numeric component is `0` or a decimal without a leading zero
+# (`0`, `1`, `10` - not `01`), as SemVer requires: `helm package --version`
+# refuses a segment that starts with `0`, and that refusal has to happen here,
+# before a tag exists. The track decides the rest: a candidate is a GitHub
+# pre-release, it is never "Latest", and its release body is the
+# `## [<major>.<minor>.<patch>]` section of CHANGELOG.md - write the section
+# for the version you will ship, then cut candidates of it.
 #
 # The tag is `v<version>`; `<version>` may be given with or without the
 # prefix (`v2.1.0-rc.1`), because the release job passes
@@ -84,14 +87,18 @@ case "$arg" in
   *) version="$arg" ;;
 esac
 
-if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+# `0` or a non-zero decimal: SemVer forbids a leading zero in a numeric
+# identifier, and `helm package --version` enforces it (failing only after the
+# gates), so a shape like `v02.2.4` or `v2.2.4-rc.01` is refused here.
+numeric='(0|[1-9][0-9]*)'
+if [[ "$version" =~ ^${numeric}\.${numeric}\.${numeric}$ ]]; then
   channel=stable
   section="$version"
-elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+elif [[ "$version" =~ ^${numeric}\.${numeric}\.${numeric}-rc\.${numeric}$ ]]; then
   channel=rc
   section="${version%-rc.*}"
 else
-  echo "version '${version}' is neither '<major>.<minor>.<patch>' nor '<major>.<minor>.<patch>-rc.<n>': the stable track and the release candidate track are the only two this repository releases" >&2
+  echo "version '${version}' is neither '<major>.<minor>.<patch>' nor '<major>.<minor>.<patch>-rc.<n>' with numeric components that have no leading zero: the stable track and the release candidate track are the only two this repository releases" >&2
   exit 2
 fi
 

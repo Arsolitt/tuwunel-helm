@@ -54,8 +54,32 @@
 {{- end }}
 {{- end }}
 {{/* Backups are configured in exactly one place: the volume the chart mounts
-     and the path the server writes to cannot drift apart. */}}
+     and the path the server writes to cannot drift apart. An explicit key in
+     config.global would otherwise silently win over backup.*, so a value that
+     differs from the backup values fails the render instead. Equal values are
+     accepted, including the string and integer forms of the same number. */}}
 {{- if .Values.backup.enabled }}
+{{- if hasKey $global "database_backup_path" }}
+{{- $configured := toString (get $global "database_backup_path") }}
+{{- $expected := toString .Values.backup.path }}
+{{- if ne $configured $expected }}
+{{- fail (printf "config.global.database_backup_path (%s) must equal backup.path (%s): the chart mounts backup.path and the server writes backups there" $configured $expected) }}
+{{- end }}
+{{- end }}
+{{- if hasKey $global "database_backups_to_keep" }}
+{{- $configured := printf "%v" (get $global "database_backups_to_keep") }}
+{{- $expected := printf "%v" .Values.backup.keep }}
+{{- if ne $configured $expected }}
+{{- fail (printf "config.global.database_backups_to_keep (%s) must equal backup.keep (%s): the chart renders one retention value" $configured $expected) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.backup.scheduled (hasKey $global "admin_signal_execute") }}
+{{- $configured := get $global "admin_signal_execute" }}
+{{- $expectedList := list .Values.backup.command }}
+{{- if not (or (eq (printf "%v" $configured) (printf "%v" $expectedList)) (eq (printf "%v" $configured) (printf "%v" .Values.backup.command))) }}
+{{- fail (printf "config.global.admin_signal_execute (%v) must equal backup.command (%v): the sidecar's SIGUSR2 runs backup.command, and a different configured command would be overridden" $configured .Values.backup.command) }}
+{{- end }}
+{{- end }}
 {{- if not (hasKey $global "database_backup_path") }}
 {{- $_ := set $global "database_backup_path" .Values.backup.path }}
 {{- $injected = true }}

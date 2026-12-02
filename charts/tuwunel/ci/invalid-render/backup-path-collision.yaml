@@ -1,0 +1,10 @@
+# MUST fail the render: backup.enabled mounts backup.path, and /data is already
+# the chart-owned data volume - a second volumeMount at the same path would
+# shadow the database volume.
+#
+# expect-error: backup.path
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  path: /data

@@ -1,0 +1,13 @@
+# MUST fail the render: an extraVolumeMounts entry re-uses /data, a path the
+# chart already mounts; two mounts at the same path cannot coexist. A sibling
+# path such as /data2 stays valid.
+#
+# expect-error: extraVolumeMounts
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+
+extraVolumeMounts:
+  - name: data
+    mountPath: /data

@@ -1,0 +1,15 @@
+# MUST fail the render: with backups enabled the chart renders
+# database_backup_path from backup.path, and an explicit config.global key with
+# a different value would silently override it instead of writing to the
+# mounted backup volume.
+#
+# expect-error: database_backup_path
+server_name: matrix.ci.example
+
+backup:
+  enabled: true
+  path: /backups
+
+config:
+  global:
+    database_backup_path: /elsewhere
