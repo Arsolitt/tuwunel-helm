@@ -10,6 +10,7 @@
 - [Upgrading from 2.0.1 or older](#upgrading-from-201-or-older)
 - [Immutable fields and retained claims](#immutable-fields-and-retained-claims)
 - [Upgrading the image to tuwunel 2.1.0](#upgrading-the-image-to-tuwunel-210)
+- [Upgrading to LiveKit v1.14](#upgrading-to-livekit-v114)
 - [The database migration window](#the-database-migration-window)
 - [Upgrade procedure](#upgrade-procedure)
 - [After the upgrade](#after-the-upgrade)
@@ -346,6 +347,23 @@ transport is client-dependent:
 
 Keep `rtc.native.enabled: false` (the JWT service) if you still have older clients, and read
 [Matrix RTC with LiveKit](./rtc.md#native-token-minting-rtcnativeenabled) before switching.
+
+## Upgrading to LiveKit v1.14
+
+Chart 2.3.1 defaults to `livekit/livekit-server:v1.14.1`. The chart's `livekit.yaml` keys are unchanged. If you run RTC, check custom clients, token issuers and webhook receivers against the [v1.14.0 security release](https://github.com/livekit/livekit/releases/tag/v1.14.0) and [v1.14.1 patch](https://github.com/livekit/livekit/releases/tag/v1.14.1).
+
+| Integration | What to check |
+| --- | --- |
+| Signalling | `/rtc` returns HTTP 400 for `publish=<suffix>`. Issue a token for the intended identity instead. Current SDKs and the CLI do not send this parameter. |
+| Data blobs | Storing a blob now requires the `canUpdateOwnMetadata` grant. Check tokens for clients that store blobs. |
+| Agent workers | A room-bound token cannot register a worker even with `agent: true`. Use a separate worker token without a room restriction. `UpdateParticipant` can no longer set the `agent` grant. |
+| Tracks | `AddTrack` rejects a source that does not match the track kind. Send a matching source or `UNKNOWN`. |
+| WHIP | With the chart's `room.auto_create: false`, publishing to a missing room returns HTTP 404. Create the room first. Tokens with `roomCreate` still work as before. |
+| Webhooks | Each delivery attempt times out after 10 seconds and LiveKit caps `Retry-After`. Acknowledge deliveries promptly and queue slow work. |
+| Room counts | `NumParticipants` and `NumPublishers` now exclude hidden participants. Adjust any totals derived from `ListRooms` or webhooks. |
+| Resource limits | The new `limit.*` and `turn.*` settings have high defaults. Review them if you need tighter limits. |
+
+The default `initContainer.image` also changes to `nginx:1.31-alpine-slim`. Existing overrides still work, but arm64 nodes no longer need an override or mirror: the new image is multi-arch.
 
 ## The database migration window
 

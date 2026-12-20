@@ -41,7 +41,7 @@ values.yaml  (config: ...)
 ConfigMap <fullname>-configmap            data: config.toml  = toToml(config), ${VAR} kept verbatim
    │  volume "config-template" (ConfigMap volume), mounted at /tmp/config-template
    ▼
-init container "config-processor"   (dibi/envsubst:1)
+init container "config-processor"   (nginx:1.31-alpine-slim)
    │  envsubst < /tmp/config-template/config.toml > /tmp/config/config.toml
    ▼
 emptyDir "config"  →  /tmp/config/config.toml  in the "tuwunel" container
@@ -93,10 +93,6 @@ $ kubectl get configmap tuwunel-configmap -o jsonpath='{.data.config\.toml}'
 # the effective configuration the server loaded, values substituted (admin room console)
 !admin server show-config
 ```
-
-> **Note:** the init container needs `dibi/envsubst:1`, which is published for `linux/amd64` only.
-> On an arm64 node, mirror the image or pin the pod to an amd64 node — the pod does not start
-> otherwise. See [Installing the chart](./installation.md).
 
 `<fullname>` in that diagram is the usual Helm derivation: `fullnameOverride` when set, otherwise
 the release name if it contains `tuwunel`, otherwise `<release>-tuwunel`. With a release named

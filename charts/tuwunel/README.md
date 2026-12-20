@@ -57,7 +57,7 @@ Breaking changes:
   defaults to 1800 rather than the Kubernetes default of 30.
 - **RTC images moved to the current releases**: lk-jwt-service `0.10.0` (the `/get_token` contract,
   mandatory `LIVEKIT_FULL_ACCESS_HOMESERVERS`, and the fix for GHSA-rq24-fh66-rq7x) and LiveKit
-  `v1.13.7`.
+  `v1.14.1`.
 
 Also new in this release: [online backups](#backups-and-recovery), [media storage providers
 (local and S3)](#media-storage-local-and-s3), [`ip_source`](#client-ip-behind-a-proxy),
@@ -131,8 +131,8 @@ The following tables list the configurable parameters of the tuwunel chart and t
 | `image.tag`                        | Image tag; needs v1.9.0 or newer for the chart's env and probe contract                     | `v2.1.0`                           |
 | `image.digest`                     | Optional `sha256:` digest; rendered as `repository@digest` and wins over `tag`              | unset                              |
 | `image.pullPolicy`                 | Image pull policy                                                                           | `IfNotPresent`                     |
-| `initContainer.image.repository`   | Init container image for envsubst                                                           | `dibi/envsubst`                    |
-| `initContainer.image.tag`          | Init container image tag                                                                    | `1`                                |
+| `initContainer.image.repository`   | Init container image for envsubst                                                           | `nginx`                            |
+| `initContainer.image.tag`          | Init container image tag                                                                    | `1.31-alpine-slim`                 |
 | `initContainer.image.digest`       | Optional `sha256:` digest for the init image                                                | unset                              |
 | `initContainer.image.pullPolicy`   | Init container pull policy                                                                  | `IfNotPresent`                     |
 | `busybox.image.repository`         | Image for the backup cron sidecar and the `helm test` pod                                   | `busybox`                          |
@@ -190,10 +190,6 @@ self-delegation): the two routes
 would then share one host, the catch-all would keep serving `/_matrix` there, and the narrowing
 would be a silent no-op. The Ingress and the Gateway API path apply that check alike; a
 self-delegation without `serverNameWellKnownOnly` is legal and keeps rendering.
-
-`dibi/envsubst:1` is published for `linux/amd64` only. On an arm64 node either point
-`initContainer.image` at a multi-arch (or mirrored) equivalent or pin the pod to an amd64 node;
-the tuwunel image itself is multi-arch.
 
 Every image `tag` is required and non-empty unless the block sets a `digest` instead - `image`,
 `initContainer.image`, `busybox.image` and, further down, `rtc.jwt.image` and `rtc.livekit.image`.
@@ -1133,7 +1129,7 @@ objects.
 | `rtc.jwt.tolerations`                  | Tolerations for the JWT pod                           | `[]`                       |
 | `rtc.jwt.affinity`                     | Affinity for the JWT pod                              | `{}`                       |
 | `rtc.livekit.image.repository`         | LiveKit server image                                  | `livekit/livekit-server`   |
-| `rtc.livekit.image.tag`                | LiveKit server image tag                              | `v1.13.7`                  |
+| `rtc.livekit.image.tag`                | LiveKit server image tag                              | `v1.14.1`                  |
 | `rtc.livekit.image.digest`             | Optional `sha256:` digest; wins over the tag          | unset                      |
 | `rtc.livekit.image.pullPolicy`         | LiveKit image pull policy                             | `IfNotPresent`             |
 | `rtc.livekit.resources`                | LiveKit server resources                              | 50m-1/128Mi-1Gi            |

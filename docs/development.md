@@ -39,7 +39,7 @@ tuwunel-helm/
 │   ├── LICENSE                    # GPL-3.0, shipped in the .tgz
 │   ├── icon.svg                   # shipped in the .tgz and referenced by Chart.yaml
 │   ├── .helmignore                # excludes ci/ - fixtures never ship
-│   ├── ci/                        # 114 fixtures: 22 scenarios, 9 render-only, 42 invalid, 41 invalid-render
+│   ├── ci/                        # 115 fixtures: 22 scenarios, 10 render-only, 42 invalid, 41 invalid-render
 │   └── templates/
 │       ├── _helpers.tpl           # named templates (labels, fullname, ...)
 │       ├── NOTES.txt              # post-install notes
@@ -77,11 +77,11 @@ Four folders, one meaning each. The folder is the contract: a fixture in the wro
 | Folder | What the fixture must do | Owning job | Count |
 |---|---|---|---|
 | `charts/tuwunel/ci/*-values.yaml` | render `helm template` **and** start its image | `lint`, `lint-helm3`, `schema`, `runtime` | 22 |
-| `charts/tuwunel/ci/render-only/*.yaml` | render `helm template`; its image is never started | `lint`, `lint-helm3` | 9 |
+| `charts/tuwunel/ci/render-only/*.yaml` | render `helm template`; its image is never started | `lint`, `lint-helm3` | 10 |
 | `charts/tuwunel/ci/invalid/*.yaml` | be rejected by `values.schema.json` | `schema`, `lint-helm3` | 42 |
 | `charts/tuwunel/ci/invalid-render/*.yaml` | be rejected by a template `fail`, naming the value in its `# expect-error:` line | `schema`, `lint-helm3` | 41 |
 
-`runtime` starts only `ci/*-values.yaml`; every `ci/render-only/*.yaml` file is rendered but never started, because its volumes reference claims a Docker-only runner cannot mount (or its command exits instead of serving). `lint` schema-validates both positive categories, including the chart defaults, except `rtc-metrics-values.yaml`, whose ServiceMonitor has no schema in the pinned set and is covered by `hack/rtc-metrics-check.py` instead.
+`runtime` starts only `ci/*-values.yaml`. Render-only fixtures exercise manifest details or configurations that cannot run on the Docker runner. `lint` schema-validates both positive categories, including the chart defaults, except `rtc-metrics-values.yaml`, whose ServiceMonitor has no schema in the pinned set and is covered by `hack/rtc-metrics-check.py` instead.
 
 ### Scenarios - `charts/tuwunel/ci/*-values.yaml`
 
@@ -93,7 +93,7 @@ Four folders, one meaning each. The folder is the contract: a fixture in the wro
 | `ingress-tls-values.yaml` | Ingress TLS without a delegated domain, so the TLS host list has to hold `server_name` and the extra host and no empty entry; the previously broken combination |
 | `ipv4-only-values.yaml` | `config.global.address: 0.0.0.0` for a netns without a usable IPv6 stack; no PVC |
 | `minimal-values.yaml` | Smallest supported install: no Ingress, no RTC, `emptyDir` instead of a PVC |
-| `overrides-values.yaml` | Values that worked before `values.schema.json` existed: numeric and string CPU quantities, a quoted service port, a numeric init-container tag, extra/untyped env values, scheduling knobs, labels and annotations |
+| `overrides-values.yaml` | Values that worked before `values.schema.json` existed: numeric and string CPU quantities, a quoted service port, extra/untyped env values, scheduling knobs, labels and annotations |
 | `rtc-native-values.yaml` | Native LiveKit token minting (`rtc.native.enabled: true`) with the credentials on `rtc.livekit.envFromSecret` only: no `<fullname>-jwt` objects, the compatibility `rtc_transports` entry in `config.toml`, and an RTC Ingress/HTTPRoute that carry only the `/` rule to LiveKit |
 | `rtc-pod-network-values.yaml` | LiveKit in pod network mode through a LoadBalancer: single `udp_port` and `externalTrafficPolicy: Local` |
 | `rtc-values.yaml` | RTC enabled with everything the chart derives left unset: no `well_known` block, no `LIVEKIT_URL` / `LIVEKIT_FULL_ACCESS_HOMESERVERS` / `LIVEKIT_JWT_BIND`, no `livekit.config.keys`, no `networkMode` |
@@ -110,7 +110,7 @@ Four folders, one meaning each. The folder is the contract: a fixture in the wro
 | `priority-class-values.yaml` | `priorityClassName` on the homeserver and `helm test` pod specs; the class is a cluster object the chart does not manage and the runtime starts the container directly |
 | `probes-disabled-values.yaml` | all three probes disabled for a debug install; the render carries no probe at all, and the runtime still starts the image on the readiness URL the test hook names |
 
-Two rules shape a scenario. It must render, and the `runtime` job starts its tuwunel container - which is why `overrides-values.yaml` pins `image.tag: v1.9.4` and the init-container tag: the runtime job starts that exact image. The backup sidecar is started only for a scenario whose rendered schedule can fire inside its wait window; an RTC scenario also has its LiveKit and JWT pods started the way their Deployments describe. Nothing in CI installs a Gateway controller or a Gateway: the media routes are rendered and schema-validated, not exercised.
+A scenario must render and its tuwunel container must start. For example, `overrides-values.yaml` pins `image.tag: v1.9.4` so the `runtime` job also starts that older release. The backup sidecar is started only for a scenario whose rendered schedule can fire inside its wait window; an RTC scenario also has its LiveKit and JWT pods started the way their Deployments describe. Nothing in CI installs a Gateway controller or a Gateway: the media routes are rendered and schema-validated, not exercised.
 
 ### Render-only fixtures - `charts/tuwunel/ci/render-only/*.yaml`
 
@@ -120,6 +120,7 @@ Two rules shape a scenario. It must render, and the `runtime` job starts its tuw
 | `backup-path-trailing-slash-values.yaml` | `backup.path: "/backups/"` exercises the path normaliser: the mount and the injected `database_backup_path` both render as `/backups`; no claim exists to mount in Docker |
 | `cron-whitespace-values.yaml` | `backup.schedule: "0  3 * * *"` (doubled spaces) must render; the crontab template writes the canonical `0 3 * * * pkill -USR2 -x tuwunel` spool line; the runtime does not wait for a daily schedule |
 | `existing-claim-values.yaml` | `persistence.data.existingClaim` mounts a named claim instead of rendering one; the volume, mount and `persistence.data.enabled` interaction still have to render |
+| `init-tag-numeric-values.yaml` | An unquoted numeric `initContainer.image.tag` must still render as an image tag; the check does not require that image to exist in the registry |
 | `log-directive-values.yaml` | `config.global.log: "info,tuwunel=debug"` exercises the tracing-subscriber directive form the schema accepts; there is no runtime behaviour to start beyond the server itself, and the scenario set does not need another boot |
 | `restore-args-values.yaml` | the restore recipe's `--restore-backup --maintenance --execute "server shutdown"` args render as a list, with the quoted command as one argument; `--restore-backup` makes the server restore and exit, so starting it would see a stopped container, not a serving one |
 | `rtc-domain-excluded-host.yaml` | `rtc.domain` equals `server_name`, but `gateway.enabled` and `includeServerName` are both false, so the RTC HTTPRoute has nothing to collide with; proves the collision guard compares only rendered hostnames |
@@ -400,7 +401,7 @@ The five quality gates are ordered by `release-tag`: each of `lint`, `lint-helm3
 | Docs scan | `lint`, `python3 hack/docs-check.py` | relative links in `README.md`, `AGENTS.md`, `docs/*.md` and `charts/tuwunel/README.md`; heading anchors (GitHub slug rules); every fenced `yaml` block with a top-level `server_name:` rendered through the chart. External `http(s)` links are skipped unless `--check-external` is passed |
 | Selector allowlist | `lint`, `python3 hack/selector-check.py <render> [label]` | no workload or Service selector carries `helm.sh/chart`, `app.kubernetes.io/version` or `app.kubernetes.io/managed-by`; both `matchLabels` and `matchExpressions[].key` are inspected (including a CronJob's `spec.jobTemplate.spec.selector` and a ReplicationController's map). Every workload's pod template carries the pairs its selector asks for, and every Service selector must be satisfied by a workload of its own `app.kubernetes.io/component`, so another component's pods cannot mask it. Exits 1 on the first finding, 2 on a render with no workload or Service; `--self-test` runs the synthetic verdicts |
 | Kind gate | `kind`, `hack/kind-check.sh` | a real API server: previous release install and upgrade, the immutable headless to NodePort refusal, fresh NodePort install |
-| Image scan | `.github/workflows/security.yaml`, Mondays 06:17 UTC and `workflow_dispatch` | the exact images pinned in `values.yaml` (tuwunel, `dibi/envsubst`, busybox, `lk-jwt-service`, `livekit-server`), failing on fixable CRITICAL/HIGH findings. Read-only: no SARIF upload |
+| Image scan | `.github/workflows/security.yaml`, Mondays 06:17 UTC and `workflow_dispatch` | the exact images pinned in `values.yaml` (tuwunel, `nginx:1.31-alpine-slim`, busybox, `lk-jwt-service`, `livekit-server`), failing on fixable CRITICAL/HIGH findings. Read-only: no SARIF upload |
 | Dependency automation | Dependabot weekly (grouped `uses:` SHAs) plus Renovate (`custom.regex` for the image tags and tool versions) | action SHAs stay fresh; image tags and pinned tool versions get proposed bumps without a second hand-edited list. Renovate has no CI job: validate its config manually with `npx --yes --package renovate renovate-config-validator .github/renovate.json` |
 
 The secret gate scans tracked files only. An ignored file such as `.tmp/*.sops.yaml` is invisible to it, and a plaintext Secret there is not caught by any pipeline - **the user must move it out of `.tmp` or encrypt it**; the gate is not a substitute for that action.
@@ -470,7 +471,7 @@ Every scenario gets a unique container name and scratch directory derived from `
 ::error::no fixtures matched charts/tuwunel/ci/*-values.yaml - this job would pass without checking anything
 ```
 
-> **Note:** The init image (`dibi/envsubst:1`, pinned by `initContainer.image`) is published for `linux/amd64` only, so on a non-amd64 daemon the script passes `--platform linux/amd64` to the init container and to nothing else; the tuwunel image is multi-arch and is left to the daemon. Overriding `initContainer.image` to a multi-arch or mirrored equivalent takes the same path.
+> **Note:** The default init image (`nginx:1.31-alpine-slim`) is multi-arch. Docker selects the native platform for the init container just as it does for tuwunel.
 
 ## Releasing
 

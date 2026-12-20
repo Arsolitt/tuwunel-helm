@@ -41,7 +41,7 @@ ConfigMap <fullname>-configmap
   data["config.toml"] = a template containing ${VAR} placeholders
         │  mounted read-only at /tmp/config-template
         ▼
-initContainer config-processor   (initContainer.image, default dibi/envsubst:1)
+initContainer config-processor   (initContainer.image, default nginx:1.31-alpine-slim)
   envsubst < /tmp/config-template/config.toml > /tmp/config/config.toml
   env: env / envRaw / envFromSecret only — nothing else
         │
@@ -92,7 +92,7 @@ The server container runs with `readOnlyRootFilesystem: true`, so the only writa
 
 | Field | Rendered value |
 |---|---|
-| `image` | `{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}` — default `dibi/envsubst:1` |
+| `image` | `{{ .Values.initContainer.image.repository }}:{{ .Values.initContainer.image.tag }}` — default `nginx:1.31-alpine-slim` |
 | `command` | `["/bin/sh", "-c"]` |
 | `args` | `envsubst < /tmp/config-template/config.toml > /tmp/config/config.toml` |
 | `volumeMounts` | `config-template` → `/tmp/config-template`, `config` → `/tmp/config`, `tmp` → `/tmp` |
@@ -105,8 +105,6 @@ The substitution step has consequences you cannot see in the ConfigMap:
 - The chart's own `TUWUNEL_*` / `TOKIO_*` variables are **not** exported to the init container. A `${TUWUNEL_PORT}` or `${TUWUNEL_DATABASE_PATH}` placeholder written into `config` therefore renders as an empty value, silently.
 - `extraEnv` is not exported either: it is appended to the server container only, so it is invisible to `envsubst` as well.
 - The init container image is shared with the LiveKit pod's init container — see [Matrix RTC with LiveKit](./rtc.md).
-
-> **Warning:** `dibi/envsubst:1` is published for `linux/amd64` only. On an arm64 cluster both the homeserver pod and the LiveKit pod stay in `Init:0/1` with no application-level error until you point `initContainer.image` at a multi-arch or mirrored equivalent ([Troubleshooting](./troubleshooting.md)).
 
 ## Chart-managed environment
 

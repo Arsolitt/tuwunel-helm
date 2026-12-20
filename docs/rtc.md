@@ -49,8 +49,8 @@ Image pins, all with `pullPolicy: IfNotPresent`:
 | Component | Image | Default tag |
 |---|---|---|
 | JWT service (only without `rtc.native.enabled`) | `ghcr.io/element-hq/lk-jwt-service` | `0.10.0` |
-| LiveKit server | `livekit/livekit-server` | `v1.13.7` |
-| Config processor (init container) | `initContainer.image`, default `dibi/envsubst` | `1` |
+| LiveKit server | `livekit/livekit-server` | `v1.14.1` |
+| Config processor (init container) | `initContainer.image`, default `nginx` | `1.31-alpine-slim` |
 
 The RTC Deployments are hardcoded to `replicas: 1` (only LiveKit's exists with native minting); LiveKit uses `strategy: Recreate` (it has to replace a `hostNetwork` pod), so every `livekit.yaml` change restarts it with a gap in service — a `LiveKit` config change rolls the pod through the `checksum/livekit-config` annotation, so time those like any restart ([Day-2 operations](./operations.md)).
 
@@ -538,7 +538,7 @@ The values this page uses, with their defaults from `charts/tuwunel/values.yaml`
 | `rtc.jwt.image.repository` / `.tag` | `ghcr.io/element-hq/lk-jwt-service` / `0.10.0` | 0.10.0 carries the GHSA-rq24-fh66-rq7x fix and the 0.9.0 membership fixes |
 | `rtc.jwt.env` / `.envRaw` / `.envFromSecret` | `{}` / `[]` / `{}` | `envFromSecret` format `secret/key` |
 | `rtc.jwt.resources` | `50m-200m` CPU, `128Mi-256Mi` memory | |
-| `rtc.livekit.image.repository` / `.tag` | `livekit/livekit-server` / `v1.13.7` | |
+| `rtc.livekit.image.repository` / `.tag` | `livekit/livekit-server` / `v1.14.1` | |
 | `rtc.livekit.podSecurityContext` | non-root with `runAsUser`/`runAsGroup: 1000` and `seccompProfile: RuntimeDefault` | overridden for a privileged-port TURN listener; breaks `restricted` |
 | `rtc.livekit.securityContext` | `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` | applied to both LiveKit containers |
 | `imagePullSecrets` | `[]` | top-level value; covers the StatefulSet, both RTC Deployments and the `helm test` pod |
@@ -612,7 +612,6 @@ Messages in this table are verbatim from `helm template`: schema rejections abor
 | Room events stop arriving from LiveKit | The webhook target was overridden, or the hostNetwork pod cannot resolve its target | Keep `webhook.urls` at `http://<fullname>-jwt:8080/sfu_webhook` (native: `http://<fullname>.<namespace>.svc:<service.port>/_tuwunel/livekit/webhook`) and keep the chart's `dnsPolicy: ClusterFirstWithHostNet` |
 | RTC host has no working TLS listener | `rtc.ingress.tlsSecretName` is left at its `<fullname>-rtc-tls` default and the chart creates no certificate | Add a cert-manager annotation or pre-create the Secret named in `rtc.ingress.tlsSecretName` |
 | `kubectl get` lists nothing that looks like RTC | A selector on the wrong label — the documented selectors use `app.kubernetes.io/component` — or native minting is on, where no `rtc-jwt` workload exists | `kubectl get pods -l app.kubernetes.io/component=rtc-livekit`, `kubectl logs -l app.kubernetes.io/component=rtc-jwt` (non-native) |
-| RTC pods sit in `Init:0/1` on an arm64 cluster | The init container image `initContainer.image` (`dibi/envsubst:1`) is published for `linux/amd64` only | Point `initContainer.image` at a multi-arch or mirrored equivalent, or pin the pod to an amd64 node |
 | LiveKit env vars seem to do nothing | `rtc.livekit.env`/`envRaw`/`envFromSecret` are rendered on the config-processor init container, not on the LiveKit container; only `${VAR}` placeholders inside `livekit.yaml` reach LiveKit, and an undefined placeholder becomes an empty string | Reference the variable in `rtc.livekit.config` or check the init container's log |
 
 The `livekit.yaml` the container actually runs is not the ConfigMap: it is `/tmp/config/livekit.yaml`, produced by the init container. When substitution looks wrong, read that container's log:

@@ -103,7 +103,7 @@ rule below) and never publishes.
   rejected **by a template** for the value its `# expect-error:` line names, and that every
   supported scenario still renders.
 - `runtime` - renders each `charts/tuwunel/ci/*-values.yaml` scenario and drives the real image
-  with what that render says: it runs the scenario's own init container (`dibi/envsubst`) to
+  with what that render says: it runs the scenario's own init container (default `nginx:1.31-alpine-slim`) to
   produce the config.toml the server reads, starts the server with the rendered env, config and
   database path, then requires the rendered probe command (`tuwunel --health-check`) to exit 0
   and the readiness URL from the `helm.sh/hook: test` pod to answer 200. A rendered LiveKit
@@ -184,7 +184,8 @@ Rules that keep this honest:
   `sha256sum -c` steps are the gate.
 - Four fixture categories, one meaning each: `charts/tuwunel/ci/*-values.yaml` must render **and**
   have its image started (22 fixtures), `ci/render-only/*.yaml` must render but is never started
-  (9), `ci/invalid/*.yaml` must be rejected by `values.schema.json` (42), and
+  (10, including `init-tag-numeric-values.yaml` for numeric init image tags),
+  `ci/invalid/*.yaml` must be rejected by `values.schema.json` (42), and
   `ci/invalid-render/*.yaml` must be rejected by a template `fail`, naming the value in its
   `# expect-error:` line (41). `lint`/`lint-helm3` cover the positive categories, `runtime` starts
   only `ci/*-values.yaml`, and a fixture in the wrong folder makes the job that owns it fail, not
@@ -250,10 +251,8 @@ Rules that keep this honest:
   StatefulSet and both RTC Deployments. Upstream tuwunel does not support horizontal scalability,
   and two writers on one RocksDB directory risk quiet data corruption - **single replica is the
   contract**, not a tunable default. Do not add an autoscaling value or a multi-replica path.
-- `dibi/envsubst` (the init image) is published for `linux/amd64` only; the runtime gate passes
-  `--platform linux/amd64` to the init container on a non-amd64 daemon and nothing else, so a
-  native amd64 runner needs no emulation. Overriding `initContainer.image` to a multi-arch or
-  mirrored equivalent is supported and takes the same path.
+- The default init image (`nginx:1.31-alpine-slim`) is multi-arch. The runtime gate lets Docker
+  select the native architecture without a `--platform` override.
 - Adding a value means touching three places: `values.yaml`, `values.schema.json`, and the value
   tables in `charts/tuwunel/README.md`. Add a `ci/*-values.yaml` scenario when the runtime can
   start it, a `ci/render-only/*-values.yaml` fixture when it must render but cannot be started, a

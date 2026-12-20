@@ -51,8 +51,6 @@ tuwunel:
 
 > **Warning:** `server_name` has no usable default: `charts/tuwunel/values.yaml` ships `server_name: ""`, and the schema refuses it. A bare `helm install my-release tuwunel/tuwunel` therefore fails with `- at '/server_name': minLength: got 0, want 1` instead of rendering a deployment under the wrong home. Once set, the value is recorded in the database behind every user ID, so changing it later is a migration, not a config edit; delegation can move the DNS name but not the identity. See [Federation and delegation](./federation.md).
 
-> **Warning:** On an arm64 cluster the home server pod never starts: the init container image `dibi/envsubst:1` is published for `linux/amd64` only, even though the tuwunel image is multi-arch. Point `initContainer.image` at a multi-arch or mirrored equivalent, or pin the pod with `nodeSelector`. The busybox image the chart uses for the test pod and the backup sidecar is multi-arch and is not affected.
-
 > **Note:** `imagePullSecrets` is applied to every pod the chart creates: the tuwunel StatefulSet, the `helm test` pod, and the optional JWT and LiveKit Deployments. A private registry mirror only has to be reachable through that credential.
 
 The complete value reference lives in the chart README: [chart README § Core Configuration](../charts/tuwunel/README.md#core-configuration).

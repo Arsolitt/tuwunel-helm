@@ -89,7 +89,7 @@ The same channel exists per RTC workload as `rtc.jwt.envFromSecret` and `rtc.liv
 ## Secrets inside `config.toml`
 
 `config` is written into the ConfigMap as a template. A `${VAR}` placeholder survives into the
-rendered `config.toml`, and the `config-processor` init container (image `dibi/envsubst:1`) performs
+rendered `config.toml`, and the `config-processor` init container (image `nginx:1.31-alpine-slim`) performs
 the substitution at pod start:
 
 ```yaml
@@ -127,7 +127,7 @@ Two details that follow from the same mechanism:
 - `envsubst` rewrites only the two reference forms `$name` and `${name}`. Everything else is copied
   verbatim: a bare `$`, a digit reference such as `$1` and a `${1}`-shaped token all pass through
   unchanged, and `$$` is not an escape - the first `$` stays literal and the second starts a new
-  reference, so `$$HOME` renders as `$/root`. Probed against the chart's pinned `dibi/envsubst:1`
+  reference, so `$$HOME` renders as `$/root`. Probed against the chart's pinned `nginx:1.31-alpine-slim`
   image; no test in this repo covers it, so treat it as a caution rather than a documented rule.
 
 The LiveKit configuration goes through the same substitution step (its own `config-processor` reads

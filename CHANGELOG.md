@@ -14,6 +14,13 @@ of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.3.1] - 2026-12-20
+
+### Changed
+
+- **LiveKit security fixes.** The default server image moves from `v1.13.7` to `v1.14.1`. Review [Upgrading to LiveKit v1.14](./docs/upgrade.md#upgrading-to-livekit-v114) for changes to clients, token grants and webhooks.
+- **Multi-arch init image.** `nginx:1.31-alpine-slim` replaces the amd64-only `dibi/envsubst:1`, which used an end-of-life Alpine release. Arm64 nodes no longer need an override. GNU `envsubst` behaviour is unchanged.
+
 ## [2.3.0] - 2026-12-02
 
 ### Added
