@@ -60,14 +60,12 @@ image:
   tag: v2.1.0
   pullPolicy: IfNotPresent
 
-## Init container for envsubst.
-## dibi/envsubst:1 is published for linux/amd64 only: on an arm64 cluster either
-## point this at a multi-arch (or mirrored) equivalent, or pin the architecture
-## through nodeSelector. The main image is multi-arch and unaffected.
+## The init container uses GNU gettext's envsubst from the official multi-arch
+## nginx image. It does not start nginx.
 initContainer:
   image:
-    repository: dibi/envsubst
-    tag: "1"
+    repository: nginx
+    tag: "1.31-alpine-slim"
     pullPolicy: IfNotPresent
 
 ## busybox, used by the scheduled-backup sidecar (crond) and the `helm test` pod.
@@ -530,7 +528,7 @@ rtc:
   livekit:
     image:
       repository: livekit/livekit-server
-      tag: v1.13.7
+      tag: v1.14.1
       pullPolicy: IfNotPresent
 
     resources:

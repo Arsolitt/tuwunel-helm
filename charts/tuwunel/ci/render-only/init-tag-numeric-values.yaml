@@ -1,0 +1,6 @@
+# Render-only: the values schema accepts a numeric init-container image tag.
+server_name: matrix.ci.example
+
+initContainer:
+  image:
+    tag: 1

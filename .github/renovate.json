@@ -29,14 +29,14 @@
     },
     {
       "customType": "regex",
-      "description": "dibi/envsubst init-container tag in charts/tuwunel/values.yaml",
+      "description": "nginx init-container tag in charts/tuwunel/values.yaml",
       "managerFilePatterns": [
         "/^charts\\/tuwunel\\/values\\.yaml$/"
       ],
       "matchStrings": [
-        "repository: dibi/envsubst\\n\\s+tag: \"?(?<currentValue>[^\"\\s]+)\"?"
+        "repository: nginx\\n\\s+tag: \"?(?<currentValue>[^\"\\s]+)\"?"
       ],
-      "depNameTemplate": "dibi/envsubst",
+      "depNameTemplate": "nginx",
       "datasourceTemplate": "docker"
     },
     {
@@ -205,14 +205,14 @@
     },
     {
       "customType": "regex",
-      "description": "dibi/envsubst image in the weekly Trivy matrix (mirrors values.yaml)",
+      "description": "nginx image in the weekly Trivy matrix (mirrors values.yaml)",
       "managerFilePatterns": [
         "/^\\.github\\/workflows\\/security\\.yaml$/"
       ],
       "matchStrings": [
-        "- dibi/envsubst:(?<currentValue>[^\\s]+)"
+        "- nginx:(?<currentValue>[^\\s]+)"
       ],
-      "depNameTemplate": "dibi/envsubst",
+      "depNameTemplate": "nginx",
       "datasourceTemplate": "docker"
     },
     {

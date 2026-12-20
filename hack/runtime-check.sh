@@ -163,17 +163,6 @@ python3 -c 'import yaml' >/dev/null 2>&1 \
   || { echo "::error::python3 needs pyyaml to read the rendered manifests"; exit 2; }
 [ -d "$chart_dir" ] || { echo "::error::$chart_dir is not a directory"; exit 2; }
 
-# The init image the chart pins (dibi/envsubst) is published for linux/amd64
-# only, so a non-amd64 daemon has to be told which variant to run; a native
-# amd64 runner must not be forced through emulation. The tuwunel image itself is
-# multi-arch and is left to the daemon, which is what a real node does too.
-platform_args=()
-daemon_arch=$(docker info --format '{{.Architecture}}' 2>/dev/null || uname -m)
-case "$daemon_arch" in
-  x86_64 | amd64) ;;
-  *) platform_args=(--platform linux/amd64) ;;
-esac
-
 # A published port may still be in TIME_WAIT from the previous
 # fixture; never fail a fixture over that.
 free_port() {
@@ -736,7 +725,7 @@ PY
       init_user=(--user "$RUN_AS")
     fi
 
-    docker run --rm ${platform_args[@]+"${platform_args[@]}"} \
+    docker run --rm \
       ${init_user[@]+"${init_user[@]}"} ${init_entrypoint[@]+"${init_entrypoint[@]}"} \
       -v "$work/config-template:${INIT_TEMPLATE_DIR}:ro" \
       -v "$work/substituted:${INIT_OUT_DIR}" \
@@ -1144,7 +1133,7 @@ PY
       livekit_init_user=(--user "$LIVEKIT_INIT_USER")
     fi
 
-    docker run --rm ${platform_args[@]+"${platform_args[@]}"} \
+    docker run --rm \
       ${livekit_init_user[@]+"${livekit_init_user[@]}"} \
       ${livekit_init_entrypoint[@]+"${livekit_init_entrypoint[@]}"} \
       -v "$work/rtc-livekit-template:${LIVEKIT_INIT_TEMPLATE_DIR}:ro" \
@@ -1205,7 +1194,6 @@ PY
 
     livekit_container="${container}-livekit"
     docker run -d --name "$livekit_container" \
-      ${platform_args[@]+"${platform_args[@]}"} \
       ${livekit_user[@]+"${livekit_user[@]}"} \
       ${livekit_net[@]+"${livekit_net[@]}"} \
       --read-only --tmpfs /tmp:rw,mode=1777 \
@@ -1250,7 +1238,6 @@ PY
 
     jwt_container="${container}-jwt"
     docker run -d --name "$jwt_container" \
-      ${platform_args[@]+"${platform_args[@]}"} \
       ${jwt_user[@]+"${jwt_user[@]}"} \
       --read-only --tmpfs /tmp:rw,mode=1777 \
       ${jwt_env_args[@]+"${jwt_env_args[@]}"} \

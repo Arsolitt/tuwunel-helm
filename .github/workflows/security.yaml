@@ -35,10 +35,10 @@ jobs:
         # parse the values file without another unpinned action.
         image:
           - ghcr.io/matrix-construct/tuwunel:v2.1.0
-          - dibi/envsubst:1
+          - nginx:1.31-alpine-slim
           - busybox:1.37
           - ghcr.io/element-hq/lk-jwt-service:0.10.0
-          - livekit/livekit-server:v1.13.7
+          - livekit/livekit-server:v1.14.1
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
